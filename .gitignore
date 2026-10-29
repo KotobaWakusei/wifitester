@@ -19,3 +19,8 @@ captures/
 keystore.properties
 *.jks
 *.keystore
+
+# Built release artifacts: publish them to GitHub Releases, not to git.
+/releases/*.apk
+/releases/*.apk.sha256
+/*.zip

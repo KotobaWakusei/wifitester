@@ -418,6 +418,7 @@
     <string name="monitor_export_report">导出完整诊断报告</string>
     <string name="monitor_export_capture">导出最近的 PCAP 抓包</string>
     <string name="monitor_check_handshake">检测握手包</string>
+    <string name="monitor_handshake_checking">正在纯解析当前抓包，检测 EAPOL 握手…</string>
     <string name="monitor_log_title">诊断日志 / 抓包输出</string>
     <string name="monitor_log_waiting">等待设备检测…</string>
     <string name="monitor_stop_first">请先停止监听，再重新检测</string>
@@ -528,6 +529,9 @@
     <string name="attack_capability_no_monitor">设备不支持 Wi-Fi 监听模式，建议使用 OTG 外接网卡</string>
     <string name="attack_capability_requires_otg">建议使用 OTG 外接 Wi-Fi 适配器以获得完整功能</string>
     <string name="attack_capability_unknown">无法确定设备监听模式支持情况</string>
+    <string name="attack_capability_chipset">芯片组：%1$s</string>
+    <string name="attack_capability_evidence">判定依据：%1$s</string>
+    <string name="attack_monitor_in_place">监听已由 con_mode 原地启用（接口 %1$s 仍显示 managed，但正在以监听模式收包）。</string>
     <string name="attack_monitor_note">注意: 当前设备仅支持监听模式，不支持帧注入功能</string>
     <string name="attack_no_monitor_warning">警告: 当前设备不支持 Wi-Fi 监听模式，建议使用 OTG 外接网卡</string>
     <string name="attack_monitor_only_blocked">当前驱动只有监听接收能力，不支持无线帧注入；已阻止此发送型模块。可使用被动抓包或支持注入的外接网卡。</string>

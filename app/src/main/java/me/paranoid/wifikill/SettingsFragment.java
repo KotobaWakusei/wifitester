@@ -362,6 +362,7 @@ public final class SettingsFragment extends Fragment {
         TextView deviceInfo = LightKit.text(getActivity(), 
                 getString(R.string.settings_device_info, describeCapability(toolManager)), 12, LightKit.MUTED, false);
         card.addView(deviceInfo, LightKit.top(getActivity(), 8));
+        refreshCapability(deviceInfo);
         
         long totalSize = 0;
         List<ToolPackageManager.ToolPackage> packages = toolManager.getAllPackages();
@@ -520,7 +521,11 @@ public final class SettingsFragment extends Fragment {
 
     /** Localized device capability sentence for the tools card. */
     private String describeCapability(ToolPackageManager toolManager) {
-        switch (toolManager.getDeviceMonitorCapability()) {
+        return describeCapability(toolManager.getDeviceMonitorCapability());
+    }
+
+    private String describeCapability(ToolPackageManager.DeviceMonitorCapability capability) {
+        switch (capability) {
             case FULL_MONITOR_INJECTION:
                 return getString(R.string.attack_capability_full);
             case MONITOR_ONLY:
@@ -532,6 +537,37 @@ public final class SettingsFragment extends Fragment {
             case UNKNOWN:
             default:
                 return getString(R.string.attack_capability_unknown);
+        }
+    }
+
+    /**
+     * Re-runs the chipset probe and updates the card when it finishes. The
+     * initial text uses the cached report so the screen never waits on su.
+     */
+    private void refreshCapability(final TextView deviceInfo) {
+        final android.content.Context context = getActivity();
+        if (context == null) return;
+        final android.content.Context app = context.getApplicationContext();
+        new Thread(() -> {
+            ChipsetDetector.Report report = RootShell.hasRoot(app)
+                    ? ChipsetDetector.probe(app)
+                    : ChipsetDetector.cached(app);
+            final String text = context.getString(
+                    R.string.settings_device_info, context.getString(capabilityRes(report.capability)));
+            deviceInfo.post(() -> {
+                if (deviceInfo.isAttachedToWindow()) deviceInfo.setText(text);
+            });
+        }, "wifitester-chipset").start();
+    }
+
+    private static int capabilityRes(ToolPackageManager.DeviceMonitorCapability capability) {
+        switch (capability) {
+            case FULL_MONITOR_INJECTION: return R.string.attack_capability_full;
+            case MONITOR_ONLY: return R.string.attack_capability_monitor_only;
+            case NO_MONITOR: return R.string.attack_capability_no_monitor;
+            case REQUIRES_OTG: return R.string.attack_capability_requires_otg;
+            case UNKNOWN:
+            default: return R.string.attack_capability_unknown;
         }
     }
 

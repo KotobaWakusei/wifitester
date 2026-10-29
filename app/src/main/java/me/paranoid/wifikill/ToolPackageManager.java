@@ -2,7 +2,6 @@ package me.paranoid.wifikill;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.os.Build;
 import org.json.JSONObject;
 import org.json.JSONException;
 import java.io.File;
@@ -279,50 +278,18 @@ public final class ToolPackageManager {
     /** Smallest plausible binary size; placeholders are 0 bytes. */
     private static final int MIN_TOOL_BYTES = 64;
     
-    /** 获取设备监听模式支持情况 */
+    /**
+     * Monitor-mode capability of this device, as detected from driver evidence.
+     *
+     * <p>This used to be guessed from the manufacturer string and the Android
+     * SDK level, which mislabelled whole brands (every Samsung was assumed to
+     * have NexMon, every Xiaomi to be MediaTek). The capability now comes from
+     * {@link ChipsetDetector}: the {@code iw list} interface modes, the bound
+     * driver name, the SoC platform and the QCACLD con_mode switch. Until a
+     * probe has run the result is UNKNOWN, which is the honest answer.</p>
+     */
     public DeviceMonitorCapability getDeviceMonitorCapability() {
-        String manufacturer = Build.MANUFACTURER.toLowerCase();
-        String model = Build.MODEL.toLowerCase();
-        
-        // 检查Qualcomm芯片组
-        if (isQualcommDevice()) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                // QCACLD-3.0 通常支持监听但不支持注入
-                return DeviceMonitorCapability.MONITOR_ONLY;
-            } else {
-                // 较老的QCACLD-2.0可能支持监听+注入
-                return DeviceMonitorCapability.FULL_MONITOR_INJECTION;
-            }
-        }
-        
-        // 检查Broadcom芯片组
-        if (manufacturer.contains("samsung") || manufacturer.contains("lg")) {
-            return DeviceMonitorCapability.FULL_MONITOR_INJECTION; // 假设有NexMon支持
-        }
-        
-        // 检查MediaTek芯片组
-        if (manufacturer.contains("xiaomi") || manufacturer.contains("redmi") || 
-            manufacturer.contains("realme") || manufacturer.contains("oppo")) {
-            return DeviceMonitorCapability.MONITOR_ONLY;
-        }
-        
-        // 华为等封闭系统
-        if (manufacturer.contains("huawei")) {
-            return DeviceMonitorCapability.NO_MONITOR;
-        }
-        
-        // 默认情况
-        return DeviceMonitorCapability.UNKNOWN;
-    }
-    
-    /** 检查是否为Qualcomm设备 */
-    private boolean isQualcommDevice() {
-        String board = Build.BOARD;
-        String brand = Build.BRAND;
-        String device = Build.DEVICE;
-        
-        return board.contains("qcom") || brand.contains("qcom") || 
-               device.contains("qcom") || device.contains("msm");
+        return ChipsetDetector.cached(context).capability;
     }
     
     /** 设备监听模式支持能力 */
@@ -334,25 +301,6 @@ public final class ToolPackageManager {
         UNKNOWN                    // 未知
     }
     
-    /** 获取设备监听模式支持描述 */
-    public String getDeviceMonitorDescription() {
-        DeviceMonitorCapability capability = getDeviceMonitorCapability();
-        
-        switch (capability) {
-            case FULL_MONITOR_INJECTION:
-                return "设备支持完整的监听和注入功能";
-            case MONITOR_ONLY:
-                return "设备支持监听模式，但不支持帧注入";
-            case NO_MONITOR:
-                return "设备不支持Wi-Fi监听模式，建议使用OTG外接网卡";
-            case REQUIRES_OTG:
-                return "建议使用OTG外接WiFi适配器以获得完整功能";
-            case UNKNOWN:
-            default:
-                return "无法确定设备监听模式支持情况";
-        }
-    }
-
     private void deletePackageFiles(ToolPackage pkg) {
         for (String tool : pkg.tools) {
             File toolFile = new File(context.getFilesDir(), "toolchain/bin/" + tool);

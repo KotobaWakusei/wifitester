@@ -17,30 +17,75 @@
     }
   },
   "supported_devices": {
-    "qualcomm_qcald_3.0": {
+    "qualcomm_qcacld_3.0": {
+      "driver": "qca_cld3_*",
       "monitor_mode": true,
       "injection": false,
-      "description": "Qualcomm QCACLD-3.0 芯片组，支持监听模式但不支持注入"
+      "probe": "iw-list / con-mode",
+      "description": "Qualcomm QCACLD-3.0。驱动通常不建 monitor vdev，需通过 con_mode 全局开关切换；注入由固件决定，一般被拒绝。"
     },
-    "qualcomm_qcald_2.0": {
+    "qualcomm_qcacld_2.0": {
+      "driver": "wlan",
       "monitor_mode": true,
-      "injection": true,
-      "description": "Qualcomm QCACLD-2.0 芯片组，支持监听和注入"
+      "injection": false,
+      "probe": "iw-list",
+      "description": "Qualcomm QCACLD-2.0 老平台。部分机型可注入，但无法通过静态探测证明，因此按仅监听处理。"
     },
-    "broadcom_nexmon": {
+    "qualcomm": {
+      "driver": "qca / wlan",
       "monitor_mode": true,
-      "injection": true,
-      "description": "Broadcom + NexMon，支持监听和注入"
+      "injection": false,
+      "probe": "platform",
+      "description": "高通车系平台，未能从驱动名识别 QCACLD 版本；监听能力以 iw list 为准，注入不保证。"
+    },
+    "broadcom": {
+      "driver": "brcmfmac / bcmdhd",
+      "monitor_mode": true,
+      "injection": false,
+      "probe": "iw-list",
+      "description": "Broadcom 无线芯片。原厂固件不公开 monitor 模式；注入需要 NexMon 补丁固件，未打补丁时一律视为不可注入。"
     },
     "mediatek": {
+      "driver": "mt76 / connac",
       "monitor_mode": true,
       "injection": false,
-      "description": "MediaTek 芯片组，支持监听但不支持注入"
+      "probe": "iw-list",
+      "description": "MediaTek 无线芯片。部分平台可建 monitor 接口，注入通常被拒绝。"
     },
-    "huawei": {
+    "hisilicon": {
+      "driver": "hisi_wifi / wcn",
       "monitor_mode": false,
       "injection": false,
-      "description": "华为设备，不支持监听模式"
+      "probe": "iw-list",
+      "description": "海思（华为）无线芯片。厂商驱动一般不公开 monitor 模式，建议使用 OTG 外接网卡。"
+    },
+    "samsung": {
+      "driver": "slsi",
+      "monitor_mode": false,
+      "injection": false,
+      "probe": "iw-list",
+      "description": "三星 SLSI（Exynos 配套）无线驱动。通常不公开 monitor 模式。"
+    },
+    "otg_ath9k_htc": {
+      "driver": "ath9k_htc",
+      "monitor_mode": true,
+      "injection": true,
+      "probe": "driver",
+      "description": "OTG 外接 Atheros AR9271 等 ath9k_htc 网卡：监听与注入均原生支持。"
+    },
+    "otg_rt2800usb": {
+      "driver": "rt2800usb",
+      "monitor_mode": true,
+      "injection": true,
+      "probe": "driver",
+      "description": "OTG 外接 Ralink RT2870/3070 网卡：监听与注入均原生支持。"
+    },
+    "otg_zd1211rw": {
+      "driver": "zd1211rw",
+      "monitor_mode": true,
+      "injection": true,
+      "probe": "driver",
+      "description": "OTG 外接 ZyDAS ZD1211 网卡：监听与注入均支持。"
     }
   }
 }

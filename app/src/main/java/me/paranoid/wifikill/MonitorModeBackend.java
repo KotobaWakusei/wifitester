@@ -42,6 +42,18 @@ final class IwMonitorModeBackend implements MonitorModeBackend {
     }
 
     /**
+     * Prints the current value of the discovered con_mode parameter, or nothing
+     * when the driver does not expose one. The module name differs per platform
+     * (qca_cld3_peach_v2, qca_cld3_kiwi_v2, ...), so it is discovered here
+     * instead of being hardcoded.
+     */
+    static String conModeReadCommand() {
+        return "CM=$(for p in /sys/module/*/parameters/con_mode; do "
+                + "[ -w \"$p\" ] && { printf '%s' \"$p\"; break; }; done 2>/dev/null); "
+                + "[ -n \"$CM\" ] && cat \"$CM\" 2>/dev/null";
+    }
+
+    /**
      * Returns the con_mode path when {@code path} is an absolute, plain path
      * below /sys/module, or null. The value ends up in a root shell, so the
      * accepted alphabet is deliberately narrow.

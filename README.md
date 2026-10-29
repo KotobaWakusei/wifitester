@@ -97,6 +97,7 @@ WiFiTester 是面向已取得 Root 权限的 Android 设备的 **无线诊断与
 - 当前构建流程将 Android ARM64 版 `tcpdump`、`aircrack-ng` 套件、`hostapd` 与 `arpspoof` 内置于 APK；监听模式仍需要可用的 `iw` 和 `ip`，并要求驱动支持 Monitor 虚拟接口与目标频道。不能将“工具内置”视为“驱动支持”。
 - Wi-Fi 扫描需要 Android 定位权限；部分设备还要求打开系统定位开关，并可能受到扫描频率限制。
 - 主动测试模块还需要目标网络所属芯片组的驱动允许原始帧注入；多数手机默认不允许。
+- 芯片能力由设备驱动证据判定（`iw list`、绑定驱动名、SoC 平台、`con_mode`），不再按品牌推断：不要把“三星有 NexMon”或“小米是 MediaTek”这类假设当真；只有外接主线注入驱动的网卡会被标记为支持注入。
 
 ## 构建
 
@@ -183,8 +184,20 @@ bash tools/build-toolpacks.sh
 
 ## 后端架构
 
-- `MonitorModeBackend` 定义设备/驱动适配契约，当前实现 `IwMonitorModeBackend`，通过标准 `iw`/`ip` 执行能力探测、监听接口创建、频道调谐和恢复。
-- UI 不直接拼接厂商专用命令。后续新增 Qualcomm/厂商驱动适配时，应实现独立后端，并用测试验证能力探测、失败清理和恢复行为。
+- `ChipsetDetector` 取代了原先按品牌/ SDK 版本猜测芯片能力的逻辑：它从
+  `iw list`（驱动公开的接口模式）、`/sys/class/ieee80211/phy*/device/uevent`
+  的绑定驱动名、`getprop ro.board.platform` 和 QCACLD 的 `con_mode` 参数中
+  采集证据，得到 `FULL_MONITOR_INJECTION`、`MONITOR_ONLY`、`NO_MONITOR`、
+  `UNKNOWN` 四种之一。注入能力不再被推断——只有主线驱动已知支持
+  注入的外接 USB 网卡（ath9k_htc、rt2800usb、zd1211rw 等）才被标记为
+  支持注入，其余手机内置网卡一律按 "监听可用，注入不可确认" 处理。
+- `MonitorModeBackend` 定义设备/驱动适配契约，当前实现 `IwMonitorModeBackend`，
+  通过标准 `iw`/`ip` 执行能力探测、监听接口创建、频道调谐和恢复；还负责
+  发现 QCACLD `con_mode` 全局开关（各平台模块名不同，如 `qca_cld3_peach_v2`）。
+  `con_mode=4` 会把已有网卡原地转为监听接口而不新建 vdev，这种情况下 `iw dev`
+  不会显示新接口，攻击工作台会据此正确报告 "监听已原地启用" 而非误报缺失。
+- UI 不直接拼接厂商专用命令。后续新增 Qualcomm/厂商驱动适配时，应实现独立
+  后端，并用测试验证能力探测、失败清理和恢复行为。
 - `RootShell` 统一封装所有特权命令调用：所有执行都有超时上限，Root 弹窗未被处理时不会阻塞界面。
 - `RootProcess` 管理长时间运行的注入进程，会回读真实 pid，以便停止时终止工具本体而不是外层 `su` 包装进程。
 - `AttackCommandBuilder` 负责主动模块的命令拼装与输入校验，不依赖 Android API，因此可以完整地单元测试；校验失败时抛出携带资源标识的 `ValidationException`，由界面解析成当前语言的提示。

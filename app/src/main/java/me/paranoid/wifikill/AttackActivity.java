@@ -395,42 +395,55 @@ public final class AttackActivity extends BaseActivity {
             // the first screen visited may be this workbench, and without the
             // extraction every bundled tool would look missing.
             new BundledToolchain(this).install();
-            boolean granted = RootShell.hasRoot(this);
-            RootShell.Result probe = granted
-                    ? RootShell.run(this, ToolCatalog.probeCommand(), RootShell.TIMEOUT_PROBE)
-                    : new RootShell.Result(-1, "");
+
+            // One su session carries every question. Each extra RootShell.run
+            // costs a full su handshake (and the Root manager may re-prompt),
+            // so the previous five round trips made "重新检测环境" feel stuck.
+            final String marker = "__WIFIKILLER_ENV__";
+            RootShell.Result merged = RootShell.run(this,
+                    "id; echo " + marker + "; "
+                            + ToolCatalog.probeCommand() + "; "
+                            + "echo " + marker + "; iw dev 2>&1; "
+                            + "echo " + marker + "; "
+                            + IwMonitorModeBackend.conModeReadCommand() + "; "
+                            + "echo " + marker + "; "
+                            + ChipsetDetector.probeCommand(),
+                    RootShell.TIMEOUT_PROBE);
+            String[] parts = splitSections(merged == null ? null : merged.output, marker);
+
+            final boolean granted = parts[0].matches("(?s).*\\buid=0(?:\\(|\\b).*");
             toolPaths.clear();
-            for (ToolCatalog.Tool tool : ToolCatalog.parse(probe.output)) {
+            for (ToolCatalog.Tool tool : ToolCatalog.parse(parts[1])) {
                 toolPaths.put(tool.name, tool.path);
             }
-            // The monitor interface is a device state, not a tool: it has to be
-            // queried separately with "iw dev".
-            String detectedMonitorInterface = "";
-            if (granted) {
-                RootShell.Result devices = RootShell.run(this, "iw dev 2>&1", RootShell.TIMEOUT_SHORT);
-                detectedMonitorInterface = findMonitorInterface(devices.output);
-                if (detectedMonitorInterface.isEmpty()) {
-                    RootShell.Result conMode = RootShell.run(this,
-                            "cat /sys/module/qca_cld3_peach_v2/parameters/con_mode 2>/dev/null",
-                            RootShell.TIMEOUT_SHORT);
-                    if ("4".equals(conMode.output == null ? "" : conMode.output.trim())) {
-                        String saved = SettingsStore.defaultInterface(this);
-                        detectedMonitorInterface = saved.isEmpty() ? "wlan0" : saved;
-                    }
-                }
+            String detectedMonitorInterface = findMonitorInterface(parts[2]);
+            // QCACLD con_mode 4 turns the *existing* netdev into a monitor
+            // interface in place: no monitor vdev appears in "iw dev", so a
+            // type-based check alone reports "no monitor" while frames are in
+            // fact being captured. That mismatch is what made the workbench
+            // demand a monitor interface that was already active.
+            final String conModeValue = parts[3].trim();
+            final boolean inPlaceMonitor = "4".equals(conModeValue);
+            if (detectedMonitorInterface.isEmpty() && inPlaceMonitor) {
+                String saved = SettingsStore.defaultInterface(this);
+                detectedMonitorInterface = saved.isEmpty() ? "wlan0" : saved;
             }
             final String currentMonitorInterface = detectedMonitorInterface;
             final boolean hasMonitor = !detectedMonitorInterface.isEmpty();
-            
-            // 检查设备监听模式支持情况
-            ToolPackageManager toolManager = new ToolPackageManager(this);
-            // Captured by the UI lambda below: must be final, and must not
-            // shadow the field of the same name.
+
+            // Chipset capability comes from driver evidence (iw list interface
+            // modes, bound driver, SoC platform, QCACLD con_mode), not from the
+            // manufacturer string. The raw report is cached so the settings
+            // screen can show the same verdict without another su call.
+            final ChipsetDetector.Report chipsetReport = granted
+                    ? ChipsetDetector.adopt(this, parts[4])
+                    : ChipsetDetector.cached(this);
             final ToolPackageManager.DeviceMonitorCapability deviceCapability =
-                    toolManager.getDeviceMonitorCapability();
+                    chipsetReport.capability;
 
             final boolean hasRoot = granted;
             final boolean monitor = hasMonitor;
+            final boolean inPlace = inPlaceMonitor;
             runOnUiThread(() -> {
                 detecting = false;
                 if (refreshEnvironment != null) refreshEnvironment.setEnabled(true);
@@ -452,6 +465,10 @@ public final class AttackActivity extends BaseActivity {
 
                 // 显示设备监听模式支持情况
                 append(getString(R.string.attack_device_info, describeCapability(deviceCapability)));
+                if (!chipsetReport.chipsetId.isEmpty()) {
+                    append(getString(R.string.attack_capability_chipset, chipsetReport.chipsetId));
+                }
+                append(getString(R.string.attack_capability_evidence, chipsetReport.evidence));
                 
                 boolean authorized = SettingsStore.attackAuthorized(this);
                 startButton.setEnabled(hasRoot && authorized);
@@ -464,6 +481,9 @@ public final class AttackActivity extends BaseActivity {
                 append(monitor
                         ? getString(R.string.attack_monitor_detected, currentMonitorInterface)
                         : getString(R.string.attack_no_monitor, MONITOR_INTERFACE));
+                if (monitor && inPlace) {
+                    append(getString(R.string.attack_monitor_in_place, currentMonitorInterface));
+                }
                 
                 // 根据设备能力提供功能建议
                 if (deviceCapability == ToolPackageManager.DeviceMonitorCapability.MONITOR_ONLY) {
@@ -473,6 +493,23 @@ public final class AttackActivity extends BaseActivity {
                 }
             });
         }, "wifitester-attack-detect").start();
+    }
+
+    /**
+     * Splits a merged probe report into its marker-delimited sections. Returns
+     * five empty strings when the marker never appears (su denied, timeout), so
+     * every caller degrades to "nothing detected" instead of failing.
+     */
+    static String[] splitSections(String output, String marker) {
+        String[] sections = {"", "", "", "", ""};
+        if (output == null || marker == null) return sections;
+        String[] parts = output.split(java.util.regex.Pattern.quote(marker), 5);
+        if (parts.length < 2) return sections;
+        // parts[0] is the preamble before the first marker (the "id" output).
+        for (int i = 0; i < 5; i++) {
+            sections[i] = i < parts.length ? parts[i] : "";
+        }
+        return sections;
     }
 
     /** Returns the interface whose current iw dev block says type monitor. */

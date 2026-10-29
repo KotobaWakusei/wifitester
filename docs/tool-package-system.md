@@ -38,30 +38,20 @@ WiFiTester 采用分模块工具包管理系统，支持按需下载和安装工
 
 ### 支持的设备类型
 
-1. **Qualcomm QCACLD-3.0**
-   - 监听模式：✅
-   - 帧注入：❌
-   - 代表设备：一加15等新机型
+设备能力不再按品牌猜测，而是由设备证据判定：`iw list` 的接口模式、
+绑定驱动名、SoC 平台代号和 QCACLD 的 `con_mode` 参数。下表列出各类
+设备的常见表现，仅供参考，以实际探测结果为准。
 
-2. **Qualcomm QCACLD-2.0**
-   - 监听模式：✅
-   - 帧注入：✅
-   - 代表设备：一加3T等老机型
-
-3. **Broadcom + NexMon**
-   - 监听模式：✅
-   - 帧注入：✅
-   - 代表设备：Galaxy S10/S20
-
-4. **MediaTek**
-   - 监听模式：✅
-   - 帧注入：❌
-   - 代表设备：部分小米/Redmi设备
-
-5. **华为**
-   - 监听模式：❌
-   - 帧注入：❌
-   - 建议：使用OTG外接网卡
+| 设备类型 | 监听模式 | 帧注入 | 说明 |
+| --- | --- | --- | --- |
+| Qualcomm QCACLD-3.0（cnss_pci / qca_cld3_*） | ✅ | ❌ | 驱动通常拒绝新建 monitor vdev；需通过 `con_mode` 全局开关原地启用监听，注入由固件决定，通常被拒绝。代表设备：OnePlus 15（peach_v2） |
+| Qualcomm QCACLD-2.0（较老平台） | ✅ | ⚠️ | 部分机型可注入，但无法通过静态探测证明，按仅监听处理。 |
+| Qualcomm（未识别代际） | ✅ | ❌ | 以 `iw list` 为准；注入不保证。 |
+| Broadcom（brcmfmac / bcmdhd） | ✅ | ❌ | 原厂固件不公开 monitor 模式；注入需要 NexMon 补丁固件，未打补丁时视为不可注入。 |
+| MediaTek（mt76 / connac） | ✅ | ❌ | 部分平台可建 monitor 接口，注入通常被拒绝。 |
+| Hisilicon（华为等） | ❌ | ❌ | 厂商驱动通常不公开 monitor 模式；建议使用 OTG 外接网卡。 |
+| 三星 SLSI（Exynos 配套） | ❌ | ❌ | 通常不公开 monitor 模式。 |
+| OTG 外接网卡（ath9k_htc / rt2800usb / zd1211rw） | ✅ | ✅ | 主线驱动原生支持监听与注入，是手机上可测试注入的可靠方式。 |
 
 ### 设备检测机制
 

@@ -415,6 +415,7 @@
     <string name="monitor_export_report">Export the full diagnostic report</string>
     <string name="monitor_export_capture">Export the latest PCAP capture</string>
     <string name="monitor_check_handshake">Check handshake</string>
+    <string name="monitor_handshake_checking">Parsing the current capture for EAPOL handshakes…</string>
     <string name="monitor_log_title">Diagnostic log / capture output</string>
     <string name="monitor_log_waiting">Waiting for the device probe…</string>
     <string name="monitor_stop_first">Stop the monitoring session before probing again</string>
@@ -528,6 +529,9 @@
     <string name="attack_capability_no_monitor">The device does not support Wi-Fi monitor mode; consider an external OTG adapter</string>
     <string name="attack_capability_requires_otg">An external OTG Wi-Fi adapter is recommended for the full feature set</string>
     <string name="attack_capability_unknown">The monitor mode support of this device could not be determined</string>
+    <string name="attack_capability_chipset">Chipset: %1$s</string>
+    <string name="attack_capability_evidence">Evidence: %1$s</string>
+    <string name="attack_monitor_in_place">Monitoring was enabled in place through con_mode (interface %1$s still reports managed but receives in monitor mode).</string>
     <string name="attack_monitor_note">Note: this device only supports monitor mode, not frame injection</string>
     <string name="attack_no_monitor_warning">Warning: this device does not support Wi-Fi monitor mode; consider an external OTG adapter</string>
     <string name="attack_monitor_only_blocked">The current driver is receive-only and cannot inject frames, so this transmit module was blocked. Use passive capture or an external adapter that supports injection.</string>

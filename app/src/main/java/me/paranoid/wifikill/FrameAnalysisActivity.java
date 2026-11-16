@@ -27,7 +27,7 @@ import java.util.concurrent.Executors;
 public final class FrameAnalysisActivity extends BaseActivity {
     private static final int OPEN_CAPTURE = 8301;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private TextView status, output;
+    private TextView status, output, analysisOutput;
     private MaterialButton choose, analyze;
     private Uri selected;
     private boolean busy;
@@ -61,6 +61,15 @@ public final class FrameAnalysisActivity extends BaseActivity {
         card.addView(analyze, UiKit.top(8, this));
 
         root.addView(card, UiKit.bottom(12, this));
+
+        // Pure-Java capture overview: which access points were seen and
+        // whether EAPOL handshakes are present. Runs without root even when
+        // the tcpdump pass below is unavailable.
+        LinearLayout overview = UiKit.card(this);
+        overview.addView(UiKit.text(this, getString(R.string.analysis_card_title), 16, UiKit.WHITE, true));
+        analysisOutput = UiKit.text(this, getString(R.string.analysis_waiting), 13, UiKit.MUTED_DARK, false);
+        overview.addView(analysisOutput, UiKit.top(7, this));
+        root.addView(overview, UiKit.bottom(12, this));
 
         LinearLayout results = UiKit.card(this);
         results.addView(UiKit.text(this, getString(R.string.frames_results), 16, UiKit.WHITE, true));
@@ -138,6 +147,14 @@ public final class FrameAnalysisActivity extends BaseActivity {
                 if (format == CaptureFileInspector.Format.UNKNOWN) {
                     throw new IllegalArgumentException(getString(R.string.frames_bad_header));
                 }
+
+                // Pure analysis first — no root, no toolchain. Even if the
+                // tcpdump pass later fails (missing root, odd link type),
+                // the handshake overview below is still there.
+                final String analysis = CaptureReport.summarize(this, copy);
+                runOnUiThread(() -> {
+                    if (analysisOutput != null) analysisOutput.setText(analysis);
+                });
 
                 BundledToolchain.InstallResult install = new BundledToolchain(this).install();
                 if (install.installed.isEmpty()) {

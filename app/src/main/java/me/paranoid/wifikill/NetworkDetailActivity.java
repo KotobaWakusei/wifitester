@@ -302,7 +302,7 @@ public final class NetworkDetailActivity extends BaseActivity {
         new MaterialAlertDialogBuilder(this)
                 .setTitle(getString(R.string.detail_forget))
                 .setMessage(getString(R.string.detail_forget_dialog, ssidLabel()))
-                .setPositiveButton(getString(R.string.action_cancel), (dialog, which) -> removeNetwork(manager, networkId))
+                .setPositiveButton(getString(R.string.action_yes), (dialog, which) -> removeNetwork(manager, networkId))
                 .setNegativeButton(getString(R.string.action_cancel), null)
                 .show();
     }

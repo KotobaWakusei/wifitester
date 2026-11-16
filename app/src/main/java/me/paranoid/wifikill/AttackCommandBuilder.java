@@ -144,13 +144,16 @@ final class AttackCommandBuilder {
     /**
      * Beacon flood: injects forged beacon frames for the given access point so
      * that clients keep seeing it, or with a random source for a pure flood.
+     * {@code frameCount} is the number of beacons to inject (0 means unlimited
+     * until the process is stopped). This differs from {@link #authFlood}, which
+     * sends forged authentication requests instead.
      */
     static String beaconFlood(String tool, String interfaceName, String bssid, int frameCount) {
         String exe = requireTool(tool);
         String iface = requireInterface(interfaceName);
         requireCount(frameCount, 0, MAX_FRAME_COUNT);
         StringBuilder command = new StringBuilder();
-        command.append(exe).append(" --fakeauth ").append(frameCount)
+        command.append(exe).append(" --beacon ").append(frameCount)
                 .append(" -i ").append(iface);
         if (bssid != null && !bssid.trim().isEmpty()) {
             command.append(" -a ").append(requireMac(bssid, R.string.attack_label_target_bssid));

@@ -108,12 +108,19 @@ public class CaptureAnalyzerTest {
         return out;
     }
 
+    /** QoS data frame carrying an EAPOL-Key message. */
+    private static byte[] eapolKey(boolean fromAp, int keyInfo) {
+        return eapolKey(fromAp, keyInfo, true);
+    }
+
     /**
-     * QoS data frame carrying an EAPOL-Key message.
+     * Data frame carrying an EAPOL-Key message.
      *
      * @param fromAp true encodes M1/M3 direction (BSSID is the transmitter)
+     * @param qos    false builds a plain Data frame (subtype bit 3 clear), whose
+     *                header is 2 bytes shorter and has no QoS Control field
      */
-    private static byte[] eapolKey(boolean fromAp, int keyInfo) {
+    private static byte[] eapolKey(boolean fromAp, int keyInfo, boolean qos) {
         byte[] body = new byte[13];
         body[0] = 2;                                  // RSN descriptor type
         body[1] = (byte) (keyInfo >> 8);              // Key Information, network byte order
@@ -121,16 +128,17 @@ public class CaptureAnalyzerTest {
         body[3] = 0; body[4] = 16;                    // key length
         for (int i = 5; i < 13; i++) body[i] = (byte) (keyInfo + i); // replay counter-ish
 
-        byte[] out = new byte[24 + 2 + 8 + 4 + 13];
-        out[0] = (byte) 0x88;                         // QoS data
+        int header = qos ? 26 : 24;
+        byte[] out = new byte[header + 8 + 4 + 13];
+        out[0] = (byte) (qos ? 0x88 : 0x08);           // QoS data / plain data
         out[1] = (byte) (fromAp ? 0x02 : 0x01);       // fromDS / toDS
         byte[] a1 = fromAp ? STA : BSSID;             // addr1: receiver
         byte[] a2 = fromAp ? BSSID : STA;             // addr2: transmitter
         System.arraycopy(a1, 0, out, 4, 6);
         System.arraycopy(a2, 0, out, 10, 6);
         System.arraycopy(a2, 0, out, 16, 6);          // addr3 (ignored)
-        out[24] = 7; out[25] = 0;                     // QoS control
-        int off = 26;
+        if (qos) { out[24] = 7; out[25] = 0; }         // QoS control
+        int off = header;
         out[off] = (byte) 0xaa; out[off + 1] = (byte) 0xaa; out[off + 2] = 0x03;
         out[off + 3] = 0x00; out[off + 4] = 0x00; out[off + 5] = 0x00;
         out[off + 6] = (byte) 0x88; out[off + 7] = (byte) 0x8e;
@@ -219,6 +227,38 @@ public class CaptureAnalyzerTest {
         assertTrue(hs.crackable());
         assertTrue(analysis.handshakes.get(0).crackable());
         assertTrue(analysis.accessPoints.get(0).security.contains(CaptureAnalyzer.Security.WPA2));
+    }
+
+    /**
+     * Regression: only QoS Data frames carry a QoS Control field. Plain data
+     * frames (subtype 0, fc0 0x08) must not be shifted by 2 bytes, otherwise
+     * the LLC/SNAP header is read one octet off, EtherType 0x888e is never
+     * matched and every non-QoS EAPOL handshake is silently dropped.
+     */
+    @Test public void plainDataFramesAreNotShiftedLikeQos() throws Exception {
+        CaptureAnalyzer.Analysis analysis = parse(pcap(true, 127,
+                radiotap(beacon("FooNet", 6, true, false, true)),
+                radiotap(eapolKey(true, 0x0048, false)),   // M1, plain data
+                radiotap(eapolKey(false, 0x0088, false)),  // M2, plain data
+                radiotap(eapolKey(true, 0x01c8, false)))); // M3, plain data
+
+        assertEquals(3, analysis.dataFrames);
+        assertEquals(3, analysis.eapolFrames);
+        assertEquals(1, analysis.handshakes.size());
+        CaptureAnalyzer.Handshake hs = analysis.handshakes.get(0);
+        assertEquals(AP, hs.bssid);
+        assertEquals(CLIENT, hs.station);
+        assertEquals(1, hs.m1);
+        assertEquals(1, hs.m2);
+        assertEquals(1, hs.m3);
+        assertTrue(hs.crackable());
+    }
+
+    /** A QoS Data flag set on an otherwise plain frame still shifts the header. */
+    @Test public void qosFramesKeepTheQosControlOffset() throws Exception {
+        CaptureAnalyzer.Analysis analysis = parse(pcap(true, 127,
+                radiotap(eapolKey(true, 0x0048, true))));
+        assertEquals(1, analysis.eapolFrames);
     }
 
     /** Second-from-ap beacon of an already-known AP updates, not duplicates. */
@@ -326,5 +366,43 @@ public class CaptureAnalyzerTest {
         assertFalse(analysis.isPcapng);
         assertEquals(0, analysis.totalFrames);
         assertNull(analysis.accessPoints.stream().findFirst().orElse(null));
+    }
+
+    /**
+     * Regression: control frames are short by design (an ACK or CTS is 10
+     * bytes). The 24-byte management/data minimum must not gate them,
+     * otherwise every real-world ACK lands in the unknown bucket.
+     */
+    @Test public void controlFramesAreCountedDespiteShortLength() throws Exception {
+        byte[] ack = {(byte) 0xd4, 0x00,              // ACK frame control
+                0x00, 0x00,                           // duration
+                0x11, 0x22, 0x33, 0x44, 0x55, 0x66};  // RA
+        CaptureAnalyzer.Analysis analysis = parse(pcap(true, 127, radiotap(ack)));
+
+        assertEquals(1, analysis.controlFrames);
+        assertEquals(0, analysis.unknownFrames);
+        assertEquals(0, analysis.mgmtFrames);
+        assertEquals(0, analysis.dataFrames);
+    }
+
+    /**
+     * Regression: a DS Parameter Set element with length 0 at the very end
+     * of the frame used to read one byte past the buffer, abort the whole
+     * parse and discard every frame analyzed so far. Malformed IEs must be
+     * skipped, not fatal.
+     */
+    @Test public void malformedDsElementDoesNotAbortTheParse() throws Exception {
+        byte[] beacon = beacon("FooNet", 6, true, false, true);
+        byte[] hostile = new byte[beacon.length + 2];
+        System.arraycopy(beacon, 0, hostile, 0, beacon.length);
+        hostile[beacon.length] = 3;      // DS parameter set tag...
+        hostile[beacon.length + 1] = 0;  // ...with a zero-length body
+
+        CaptureAnalyzer.Analysis analysis = parse(pcap(true, 127, radiotap(hostile)));
+
+        assertTrue(analysis.headerValid);
+        assertEquals(1, analysis.accessPoints.size());
+        assertEquals(6, analysis.accessPoints.get(0).channel); // valid IE survived
+        assertEquals(1, analysis.mgmtFrames);
     }
 }

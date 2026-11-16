@@ -151,9 +151,9 @@ final class AttackTargetResolver {
     }
 
     /**
-     * Extracts the IPv4 neighbours from {@code ip -4 neigh show}. Only
-     * REACHABLE/STALE/DELAY/PROBE entries without a cache entry are returned;
-     * FAILED/INCOMPLETE neighbours have no MAC address.
+     * Extracts the IPv4 neighbours from {@code ip -4 neigh show}. All entries
+     * except FAILED/INCOMPLETE (which carry no usable MAC address) are
+     * returned; a nil or unresolved entry simply contributes nothing.
      */
     static List<String> parseNeighbours(String neighOutput, String exclude) {
         List<String> result = new ArrayList<>();

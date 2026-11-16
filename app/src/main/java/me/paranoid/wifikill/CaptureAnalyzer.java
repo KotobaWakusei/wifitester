@@ -159,18 +159,25 @@ final class CaptureAnalyzer {
             }
             off = radiotapLength;
         }
-        if (frame.length - off < 24) { analysis.unknownFrames++; return; }
+        if (frame.length - off < 2) { analysis.unknownFrames++; return; }
         byte fc0 = frame[off];
         byte fc1 = frame[off + 1];
         if ((fc0 & 0x03) != 0) { analysis.unknownFrames++; return; } // version != 0
 
         int type = (fc0 >> 2) & 0x03;
         int subtype = (fc0 >> 4) & 0x0f;
+        if (type == 1) {
+            // Control frames are short by design (an ACK or CTS is 10
+            // bytes); the 24-byte management/data minimum below would
+            // push every real-world ACK into the unknown bucket.
+            if (frame.length - off < 10) { analysis.unknownFrames++; return; }
+            analysis.controlFrames++;
+            return;
+        }
+        if (frame.length - off < 24) { analysis.unknownFrames++; return; }
         if (type == 0) {
             analysis.mgmtFrames++;
             parseManagement(analysis, frame, off, subtype, aps);
-        } else if (type == 1) {
-            analysis.controlFrames++;
         } else if (type == 2) {
             analysis.dataFrames++;
             parseData(analysis, frame, off, fc0, fc1, aps, handshakes);
@@ -217,7 +224,7 @@ final class CaptureAnalyzer {
             if (pos + 2 + len > frame.length) break; // truncated tail, keep what we have
             if (tag == 0) {                          // SSID
                 ap.ssid = len == 0 ? "" : sanitize(byteSlice(frame, pos + 2, len));
-            } else if (tag == 3) {                   // DS parameter set
+            } else if (tag == 3 && len >= 1) {       // DS parameter set
                 ap.channel = frame[pos + 2] & 0xff;
             } else if (tag == 48) {                  // RSN (WPA2/WPA3)
                 boolean sawSae = containsSequence(frame, pos + 2, len,
@@ -252,7 +259,11 @@ final class CaptureAnalyzer {
         boolean toDs = (fc1 & 0x01) != 0;
         boolean fromDs = (fc1 & 0x02) != 0;
         boolean fourAddress = (fc1 & 0x03) == 0x03;
-        boolean qos = (fc0 & 0x08) != 0;            // QoS data adds a 2-byte header
+        // QoS Data frames carry a 2-byte QoS Control field. The flag is bit 7
+        // of the first Frame Control octet (bit 8 of the 16-bit little-endian
+        // FC field), NOT bit 3: fc0's low nibble is the subtype, where 0x08 is
+        // an ordinary non-QoS data frame.
+        boolean qos = (fc0 & 0x80) != 0;
         int headerEnd = off + 24 + (fourAddress ? 6 : 0) + (qos ? 2 : 0);
 
         String addr1 = mac(frame, off + 4);

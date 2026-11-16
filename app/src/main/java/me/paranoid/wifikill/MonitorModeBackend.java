@@ -164,7 +164,10 @@ final class IwMonitorModeBackend implements MonitorModeBackend {
 
         // Prefer the empirically verified "iw dev <parent> interface add" path.
         // Wiphy discovery is retained as a fallback for drivers that require it.
-        return "set -e; IF=" + quoteInterface(parent) + "; ORIG_STATE=down; MON="
+        // Capture the real administrative state before the parent is brought down,
+        // so a failed con_mode fallback restores it to what it was instead of always
+        // to down (leaving an originally-up wlan0 down after unlock).
+        return "set -e; IF=" + quoteInterface(parent) + "; ORIG_STATE=$(ip link show \"$IF\" 2>/dev/null | sed -n 's/.*<\\([^>]*\\)>.*/\\1/p' | tr ',' '\\n' | grep -x UP >/dev/null 2>&1 && echo up || echo down); MON="
                 + quoteInterface(monitor) + "; " + conModePrelude +
                 "command -v iw >/dev/null; command -v ip >/dev/null; " +
                 "if iw dev \"$MON\" info >/dev/null 2>&1; then echo 'ERROR: monitor interface already exists'; exit 7; fi; " +

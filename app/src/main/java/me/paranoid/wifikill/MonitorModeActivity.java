@@ -72,7 +72,12 @@ public final class MonitorModeActivity extends BaseActivity {
             boolean hasExit = intent.hasExtra(MonitorCaptureService.EXTRA_EXIT);
             int exit = intent.getIntExtra(MonitorCaptureService.EXTRA_EXIT, 0);
             String target = intent.getStringExtra(MonitorCaptureService.EXTRA_TARGET);
-            if (target != null && !target.isEmpty()) latestCaptureFile = new File(target);
+            if (target != null && !target.isEmpty()) {
+                latestCaptureFile = new File(target);
+                // A live capture can already contain handshake frames; let the
+                // user check without waiting for the capture to end.
+                handshakeButton.setEnabled(isUsableCapture(latestCaptureFile));
+            }
             boolean hoppingNow = intent.getBooleanExtra(MonitorCaptureService.EXTRA_HOPPING, false);
             if (hoppingNow != channelHopping) {
                 channelHopping = hoppingNow;
@@ -768,6 +773,25 @@ public final class MonitorModeActivity extends BaseActivity {
         intent.putExtra(Intent.EXTRA_TITLE,source.getName());
         try{startActivityForResult(intent,EXPORT_CAPTURE);}
         catch(Exception e){toast(getString(R.string.monitor_save_failed,e.getMessage()));}
+    }
+
+    /**
+     * Pure-Java handshake check on the current capture: no root, no tcpdump,
+     * safe while tcpdump is still appending (a partial final record is simply
+     * reported instead of crashing the read).
+     */
+    private void checkHandshake(){
+        final File source=latestCaptureFile;
+        if(source==null||!source.isFile()){toast(getString(R.string.monitor_no_capture));return;}
+        handshakeButton.setEnabled(false);
+        append(getString(R.string.monitor_handshake_checking));
+        new Thread(()->{
+            String report=CaptureReport.summarize(this,source);
+            runOnUiThread(()->{
+                append(report);
+                handshakeButton.setEnabled(true);
+            });
+        },"wifitester-handshake-check").start();
     }
 
     /** Stops the capture from the UI: the service stops, then the backend restores. */

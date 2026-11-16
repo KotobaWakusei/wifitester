@@ -88,7 +88,7 @@ public class AttackCommandBuilderTest {
     @Test public void buildsBeaconAndAuthFloodCommands() {
         String beacon = AttackCommandBuilder.beaconFlood(
                 "aireplay-ng", "wfkmon0", "aa:bb:cc:dd:ee:ff", 5);
-        assertEquals("aireplay-ng --fakeauth 5 -i wfkmon0 -a aa:bb:cc:dd:ee:ff", beacon);
+        assertEquals("aireplay-ng --beacon 5 -i wfkmon0 -a aa:bb:cc:dd:ee:ff", beacon);
 
         String auth = AttackCommandBuilder.authFlood(
                 "aireplay-ng", "wfkmon0", "aa:bb:cc:dd:ee:ff", 5);

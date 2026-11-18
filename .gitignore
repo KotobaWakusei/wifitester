@@ -24,3 +24,10 @@ keystore.properties
 /releases/*.apk
 /releases/*.apk.sha256
 /*.zip
+
+# Local test scratch produced by tools/run-tests.sh and ad-hoc runs.
+/.build.log
+/.gradle.log
+/.gradle-home/
+/.robohome/
+/.shots/

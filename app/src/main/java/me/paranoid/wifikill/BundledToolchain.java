@@ -79,43 +79,7 @@ public final class BundledToolchain {
                         context.getString(R.string.bundled_missing, assetDir));
             }
             for (String name : entries) {
-                if (!name.matches("[A-Za-z0-9_.+-]+")) {
-                    errors.add(context.getString(R.string.bundled_skip_name, name));
-                    continue;
-                }
-                boolean isLibrary = name.endsWith(".so") || name.contains(".so.");
-                File target = new File(isLibrary ? lib : bin, name);
-                try (InputStream in = context.getAssets().open(assetDir + "/" + name)) {
-                    File temp = new File(target.getParentFile(), name + ".new");
-                    try (FileOutputStream out = new FileOutputStream(temp)) {
-                        byte[] buffer = new byte[16384];
-                        int n;
-                        while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
-                        out.getFD().sync();
-                    }
-                    if (target.exists() && digest(target).equals(digest(temp))) {
-                        temp.delete();
-                    } else {
-                        if (target.exists() && !target.delete()) {
-                            temp.delete();
-                            throw new java.io.IOException(context.getString(R.string.bundled_replace_failed));
-                        }
-                        if (!temp.renameTo(target)) {
-                            temp.delete();
-                            throw new java.io.IOException(context.getString(R.string.bundled_commit_failed));
-                        }
-                    }
-                    if (!isLibrary) {
-                        try { Os.chmod(target.getAbsolutePath(), 0755); }
-                        catch (Exception chmodError) {
-                            if (!target.setExecutable(true, true))
-                                throw new java.io.IOException(context.getString(R.string.bundled_chmod_failed), chmodError);
-                        }
-                        installed.add(name);
-                    }
-                } catch (Exception e) {
-                    errors.add(name + "：" + e.getClass().getSimpleName() + " " + e.getMessage());
-                }
+                installEntry(assetDir, name, installed, errors);
             }
         } catch (Exception e) {
             errors.add(context.getString(R.string.bundled_read_failed, e.getClass().getSimpleName() + " " + e.getMessage()));
@@ -129,6 +93,69 @@ public final class BundledToolchain {
         }
         return new InstallResult(installed, errors,
                 installed.isEmpty() ? context.getString(R.string.bundled_none_found) : context.getString(R.string.bundled_installed));
+    }
+
+    /**
+     * Releases one asset entry, recursing into sub-directories.
+     *
+     * <p>{@code AssetManager.list()} lists only the immediate children, so the
+     * bundled {@code lib/} directory (holding the {@code .so} files aircrack-ng
+     * dlopen()s at runtime) used to be treated as a file, its {@code .so} files
+     * were never shipped, and aircrack-ng failed with "CANNOT LINK EXECUTABLE"
+     * on the device. The directory walk below ships them instead.</p>
+     */
+    private void installEntry(String assetDir, String name, ArrayList<String> installed, ArrayList<String> errors) {
+        if (!name.matches("[A-Za-z0-9_.+-]+")) {
+            errors.add(context.getString(R.string.bundled_skip_name, name));
+            return;
+        }
+        String childAsset = assetDir + "/" + name;
+        // A directory has listable children; a file cannot be opened as a list.
+        String[] children = null;
+        try {
+            children = context.getAssets().list(childAsset);
+        } catch (Exception ignored) {
+            // Not a directory: fall through to the file copy path.
+        }
+        if (children != null) {
+            for (String child : children) {
+                installEntry(childAsset, child, installed, errors);
+            }
+            return;
+        }
+        boolean isLibrary = name.endsWith(".so") || name.contains(".so.");
+        File target = new File(isLibrary ? lib : bin, name);
+        try (InputStream in = context.getAssets().open(childAsset)) {
+            File temp = new File(target.getParentFile(), name + ".new");
+            try (FileOutputStream out = new FileOutputStream(temp)) {
+                byte[] buffer = new byte[16384];
+                int n;
+                while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+                out.getFD().sync();
+            }
+            if (target.exists() && digest(target).equals(digest(temp))) {
+                temp.delete();
+            } else {
+                if (target.exists() && !target.delete()) {
+                    temp.delete();
+                    throw new java.io.IOException(context.getString(R.string.bundled_replace_failed));
+                }
+                if (!temp.renameTo(target)) {
+                    temp.delete();
+                    throw new java.io.IOException(context.getString(R.string.bundled_commit_failed));
+                }
+            }
+            if (!isLibrary) {
+                try { Os.chmod(target.getAbsolutePath(), 0755); }
+                catch (Exception chmodError) {
+                    if (!target.setExecutable(true, true))
+                        throw new java.io.IOException(context.getString(R.string.bundled_chmod_failed), chmodError);
+                }
+                installed.add(name);
+            }
+        } catch (Exception e) {
+            errors.add(name + "：" + e.getClass().getSimpleName() + " " + e.getMessage());
+        }
     }
 
     public String shellEnvironment() {

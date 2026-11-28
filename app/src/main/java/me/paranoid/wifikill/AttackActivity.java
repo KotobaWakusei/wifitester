@@ -57,6 +57,11 @@ public final class AttackActivity extends BaseActivity {
     private static final String CAPTURE_DIRECTORY = "attack-captures";
     private static final String MONITOR_INTERFACE = "wfkmon0";
     private String monitorInterface = MONITOR_INTERFACE;
+    /** Request codes for the wordlist manager and the capture manager. */
+    private static final int REQ_WORDLIST_MANAGER = 8201;
+    private static final int REQ_CAPTURE_MANAGER = 8202;
+    /** Capture explicitly chosen in the capture manager for the crack module. */
+    private String selectedCapturePath;
 
     private TextView statusState;
     private TextView toolState;
@@ -93,7 +98,7 @@ public final class AttackActivity extends BaseActivity {
     private boolean rootGranted;
     private boolean monitorPresent;
     private ToolPackageManager.DeviceMonitorCapability monitorCapability = ToolPackageManager.DeviceMonitorCapability.UNKNOWN;
-    private final java.util.Map<String, String> toolPaths = new java.util.LinkedHashMap<>();
+    private final java.util.Map<String, String> toolPaths = new java.util.concurrent.ConcurrentHashMap<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -341,6 +346,14 @@ public final class AttackActivity extends BaseActivity {
         wordlistPickButton = pick;
         pick.setOnClickListener(v -> wordlistInput.setText(SettingsStore.wordlistPath(this)));
         card.addView(pick, top(8));
+        MaterialButton manageWordlists = tonalButton(getString(R.string.attack_manage_wordlists));
+        manageWordlists.setOnClickListener(v -> startActivityForResult(
+                new Intent(this, WordlistActivity.class), REQ_WORDLIST_MANAGER));
+        card.addView(manageWordlists, top(8));
+        MaterialButton manageCaptures = tonalButton(getString(R.string.attack_manage_captures));
+        manageCaptures.setOnClickListener(v -> startActivityForResult(
+                new Intent(this, CaptureManagerActivity.class), REQ_CAPTURE_MANAGER));
+        card.addView(manageCaptures, top(8));
         return card;
     }
 
@@ -414,7 +427,12 @@ public final class AttackActivity extends BaseActivity {
             final boolean granted = parts[0].matches("(?s).*\\buid=0(?:\\(|\\b).*");
             toolPaths.clear();
             for (ToolCatalog.Tool tool : ToolCatalog.parse(parts[1])) {
-                toolPaths.put(tool.name, tool.path);
+                // ConcurrentHashMap rejects null values; a missing tool is
+                // represented by get() returning null, which is exactly what
+                // every reader (describeTools/isToolAvailable) checks for.
+                if (tool.path != null) {
+                    toolPaths.put(tool.name, tool.path);
+                }
             }
             String detectedMonitorInterface = findMonitorInterface(parts[2]);
             // QCACLD con_mode 4 turns the *existing* netdev into a monitor
@@ -471,7 +489,9 @@ public final class AttackActivity extends BaseActivity {
                 append(getString(R.string.attack_capability_evidence, chipsetReport.evidence));
                 
                 boolean authorized = SettingsStore.attackAuthorized(this);
-                startButton.setEnabled(hasRoot && authorized);
+                // Never re-enable the start button while a module is still
+                // running: overwriting "managed" would leak the old process.
+                startButton.setEnabled(hasRoot && authorized && managed == null);
                 if (!authorized) {
                     append(getString(R.string.attack_not_authorized));
                 }
@@ -586,6 +606,11 @@ public final class AttackActivity extends BaseActivity {
     // ---- execution --------------------------------------------------------
 
     private void confirmStart() {
+        if (managed != null) {
+            // A module is already running; starting another would leak it.
+            toast(getString(R.string.attack_module_running));
+            return;
+        }
         if (!rootGranted) {
             toast(getString(R.string.attack_needs_root));
             return;
@@ -741,8 +766,10 @@ public final class AttackActivity extends BaseActivity {
                 return AttackCommandBuilder.deauth("aireplay-ng", monitorInterface,
                         bssid, client, count);
             case AttackCatalog.ID_BEACON:
-                return AttackCommandBuilder.beaconFlood("aireplay-ng", monitorInterface,
-                        bssid, count);
+                // The beacon module runs the bundled dedicated injector
+                // (aireplay-ng has no beacon flood mode).
+                return AttackCommandBuilder.beaconFlood("beaconflood", monitorInterface,
+                        ssid, count);
             case AttackCatalog.ID_AUTH:
                 return AttackCommandBuilder.authFlood("aireplay-ng", monitorInterface,
                         bssid, count);
@@ -757,13 +784,24 @@ public final class AttackActivity extends BaseActivity {
                         bssid, channel, prefix);
             }
             case AttackCatalog.ID_CRACK: {
+                // A capture picked in the capture manager wins over the
+                // "newest .cap" heuristic.
+                if (selectedCapturePath != null
+                        && new File(selectedCapturePath).isFile()) {
+                    return AttackCommandBuilder.crackHandshake("aircrack-ng",
+                            selectedCapturePath, wordlist);
+                }
                 File directory = new File(getFilesDir(), CAPTURE_DIRECTORY);
                 File[] files = directory.listFiles();
                 String capture = null;
                 if (files != null) {
                     long newest = Long.MIN_VALUE;
                     for (File file : files) {
-                        if (file.isFile() && file.lastModified() > newest) {
+                        // airodump-ng writes .cap/.csv/.kismet.csv/.log.csv with
+                        // the same prefix and nearly identical timestamps; only
+                        // the .cap file is a valid aircrack-ng input.
+                        if (file.isFile() && file.getName().endsWith(".cap")
+                                && file.lastModified() > newest) {
                             newest = file.lastModified();
                             capture = file.getAbsolutePath();
                         }
@@ -776,7 +814,9 @@ public final class AttackActivity extends BaseActivity {
             }
             case AttackCatalog.ID_EVIL_TWIN: {
                 File config = new File(getFilesDir(), "hostapd.conf");
-                String content = AttackCommandBuilder.buildHostapdConfig(MONITOR_INTERFACE,
+                // Use the detected monitor interface: a hardcoded name points
+                // hostapd at an interface that may not exist on this device.
+                String content = AttackCommandBuilder.buildHostapdConfig(monitorInterface,
                         "nl80211", ssid.isEmpty() ? bssid : ssid, channel, false,
                         passphrase, false);
                 try (Writer writer = new OutputStreamWriter(new FileOutputStream(config),
@@ -822,6 +862,7 @@ public final class AttackActivity extends BaseActivity {
     }
 
     private void launch(AttackCatalog.Module module, String command) {
+        if (managed != null) return;
         append("===== " + getString(module.titleRes) + " =====");
         append(getString(R.string.attack_command_running, command));
         
@@ -842,15 +883,17 @@ public final class AttackActivity extends BaseActivity {
         if (pageScroll != null) pageScroll.post(() -> pageScroll.fullScroll(View.FOCUS_DOWN));
         
         // 添加启动提示
-        append(getString(R.string.attack_module_started, module.titleRes));
+        append(getString(R.string.attack_module_started, getString(module.titleRes)));
 
         managed = RootProcess.start(this, command, new RootProcess.OutputListener() {
             @Override
             public void onLine(String line) {
                 append(line);
-                // 实时更新攻击状态
+                // 实时更新攻击状态。onLine runs on the RootProcess output
+                // thread; views may only be touched on the UI thread.
                 if (line.contains("sent") || line.contains("packets")) {
-                    updateAttackStatus(getString(R.string.attack_status_sending), ACCENT);
+                    runOnUiThread(() -> updateAttackStatus(
+                            getString(R.string.attack_status_sending), ACCENT));
                 }
             }
 
@@ -936,6 +979,9 @@ public final class AttackActivity extends BaseActivity {
         if (autofillButton == null) return;
         final String preferredBssid = bssidInput.getText().toString().trim();
         final String preferredSsid = ssidInput.getText().toString().trim();
+        // SpannableStringBuilder is not thread safe: snapshot editable fields
+        // here on the UI thread instead of reading them from the worker.
+        final String dataInterface = dataInterfaceInput.getText().toString().trim();
         if (includeLocal) {
             autofillButton.setEnabled(false);
             autofillState.setText(getString(R.string.attack_autofill_running));
@@ -950,14 +996,14 @@ public final class AttackActivity extends BaseActivity {
                         "ip -4 addr show 2>/dev/null", RootShell.TIMEOUT_SHORT);
                 network = AttackTargetResolver.parseLocalNetwork(route.output, address.output);
                 String iface = network.routeInterface.isEmpty()
-                    ? dataInterfaceInput.getText().toString().trim() : network.routeInterface;
+                    ? dataInterface : network.routeInterface;
                 if (iface.matches("[A-Za-z0-9_.-]{1,15}")) {
                     RootShell.Result neighbours = RootShell.run(this,
                             "ip -4 neigh show dev " + iface + " 2>/dev/null", RootShell.TIMEOUT_SHORT);
                     neighbourOutput = neighbours.output;
                 }
             }
-            List<AttackTargetResolver.AccessPoint> scanned = scanAccessPoints();
+            List<AttackTargetResolver.AccessPoint> scanned = scanAccessPoints(dataInterface);
             final AttackTargetResolver.LocalNetwork local = network;
             final List<AttackTargetResolver.AccessPoint> accessPoints = scanned;
             final String neighbours = neighbourOutput;
@@ -971,7 +1017,7 @@ public final class AttackActivity extends BaseActivity {
      * is rate limited; "iw scan" is more complete and works from the monitor
      * mode toolchain. Both are best effort and may return an empty list.
      */
-    private List<AttackTargetResolver.AccessPoint> scanAccessPoints() {
+    private List<AttackTargetResolver.AccessPoint> scanAccessPoints(String dataInterface) {
         try {
             android.net.wifi.WifiManager wifi = (android.net.wifi.WifiManager)
                     getApplicationContext().getSystemService(android.content.Context.WIFI_SERVICE);
@@ -994,7 +1040,7 @@ public final class AttackActivity extends BaseActivity {
         } catch (Exception ignored) {
             // A vendor scan service can fail; iw remains as fallback.
         }
-        String iface = dataInterfaceInput == null ? "" : dataInterfaceInput.getText().toString().trim();
+        String iface = dataInterface == null ? "" : dataInterface.trim();
         if (!iface.matches("[A-Za-z0-9_.-]{1,15}")) return new ArrayList<>();
         RootShell.Result scan = RootShell.run(this,
                 "iw dev " + iface + " scan 2>/dev/null", RootShell.TIMEOUT_LONG);
@@ -1349,13 +1395,36 @@ public final class AttackActivity extends BaseActivity {
     }
 
     @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_WORDLIST_MANAGER
+                && resultCode == WordlistActivity.RESULT_SELECTED && data != null) {
+            String path = data.getStringExtra(WordlistActivity.EXTRA_SELECTED_PATH);
+            if (path != null && wordlistInput != null) {
+                wordlistInput.setText(path);
+                append(getString(R.string.attack_wordlist_selected, path));
+            }
+        } else if (requestCode == REQ_CAPTURE_MANAGER
+                && resultCode == CaptureManagerActivity.RESULT_CAPTURE_SELECTED
+                && data != null) {
+            selectedCapturePath = data.getStringExtra(CaptureManagerActivity.EXTRA_CAPTURE_PATH);
+            if (selectedCapturePath != null) {
+                append(getString(R.string.attack_capture_selected, selectedCapturePath));
+            }
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         stopElapsed();
         getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         RootProcess process = managed;
+        managed = null;
         if (process != null) {
-            process.stop();
-            managed = null;
+            // stop() blocks for up to several seconds (TERM, grace period,
+            // KILL); it must not run on the main thread or leaving the screen
+            // can ANR while the tool ignores SIGTERM.
+            new Thread(() -> process.stop(), "wifitester-attack-destroy").start();
         }
         super.onDestroy();
     }

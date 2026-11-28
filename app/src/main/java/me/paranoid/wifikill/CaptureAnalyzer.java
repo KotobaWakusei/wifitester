@@ -264,7 +264,10 @@ final class CaptureAnalyzer {
         // FC field), NOT bit 3: fc0's low nibble is the subtype, where 0x08 is
         // an ordinary non-QoS data frame.
         boolean qos = (fc0 & 0x80) != 0;
-        int headerEnd = off + 24 + (fourAddress ? 6 : 0) + (qos ? 2 : 0);
+        // A QoS data frame carrying the Order bit (fc1 bit 7) also carries a
+        // 4-byte HT Control field after the QoS Control field (802.11n).
+        int htControl = (qos && (fc1 & 0x80) != 0) ? 4 : 0;
+        int headerEnd = off + 24 + (fourAddress ? 6 : 0) + (qos ? 2 : 0) + htControl;
 
         String addr1 = mac(frame, off + 4);
         String addr2 = mac(frame, off + 10);

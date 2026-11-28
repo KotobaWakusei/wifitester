@@ -25,6 +25,14 @@ public final class BundledToolchain {
      */
     private static volatile InstallResult cachedInstall;
     /**
+     * Guards {@link #install()} and {@link #reinstall()} process-wide. The
+     * lock must be shared by every instance: each shell command constructs a
+     * new BundledToolchain, and an instance-level monitor would let two
+     * installs race on the same {@code <name>.new} temp files and commit a
+     * half-written binary.
+     */
+    private static final Object INSTALL_LOCK = new Object();
+    /**
      * Process-wide link prelude. A new BundledToolchain is constructed for
      * every shell command; the instance version of this cache was therefore
      * re-scanning the binaries from flash on each {@code su -c} call.
@@ -51,13 +59,25 @@ public final class BundledToolchain {
      * once. Used by the repair action for a toolchain that was deleted or
      * truncated behind the app's back.
      */
-    public synchronized InstallResult reinstall() {
-        cachedInstall = null;
-        return install();
+    public InstallResult reinstall() {
+        synchronized (INSTALL_LOCK) {
+            cachedInstall = null;
+            // Force the aircrack link prelude to be rebuilt from the fresh
+            // binaries instead of reusing a scan of the old (or empty) ones.
+            aircrackPathPrelude = null;
+            return installLocked();
+        }
     }
 
     /** Copies packaged assets to app-private storage and marks executable files executable. */
-    public synchronized InstallResult install() {
+    public InstallResult install() {
+        synchronized (INSTALL_LOCK) {
+            return installLocked();
+        }
+    }
+
+    /** Install body; callers must hold {@link #INSTALL_LOCK}. */
+    private InstallResult installLocked() {
         if (cachedInstall != null) return cachedInstall;
         ArrayList<String> installed = new ArrayList<>();
         ArrayList<String> errors = new ArrayList<>();
@@ -73,13 +93,58 @@ public final class BundledToolchain {
         }
         String assetDir = ASSET_ROOT + ABI;
         try {
-            String[] entries = context.getAssets().list(assetDir);
-            if (entries == null || entries.length == 0) {
+            // Walk the asset tree recursively: the build packages shared
+            // libraries under a lib/ subdirectory, and Assets.list() reports
+            // directories as plain names - treating them as files made every
+            // aircrack-ng binary fail to link on the device
+            // ("library libaircrack-osdep-1.7.0.so not found").
+            List<String[]> files = new ArrayList<>();
+            collectAssetFiles(assetDir, "", files);
+            if (files.isEmpty()) {
                 return new InstallResult(installed, errors,
                         context.getString(R.string.bundled_missing, assetDir));
             }
-            for (String name : entries) {
-                installEntry(assetDir, name, installed, errors);
+            for (String[] entry : files) {
+                String relative = entry[0];
+                String name = relative.substring(relative.lastIndexOf('/') + 1);
+                if (!name.matches("[A-Za-z0-9_.+-]+")) {
+                    errors.add(context.getString(R.string.bundled_skip_name, name));
+                    continue;
+                }
+                boolean isLibrary = relative.startsWith("lib/")
+                        || name.endsWith(".so") || name.contains(".so.");
+                File target = new File(isLibrary ? lib : bin, name);
+                try (InputStream in = context.getAssets().open(assetDir + "/" + relative)) {
+                    File temp = new File(target.getParentFile(), name + ".new");
+                    try (FileOutputStream out = new FileOutputStream(temp)) {
+                        byte[] buffer = new byte[16384];
+                        int n;
+                        while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+                        out.getFD().sync();
+                    }
+                    if (target.exists() && digest(target).equals(digest(temp))) {
+                        temp.delete();
+                    } else {
+                        if (target.exists() && !target.delete()) {
+                            temp.delete();
+                            throw new java.io.IOException(context.getString(R.string.bundled_replace_failed));
+                        }
+                        if (!temp.renameTo(target)) {
+                            temp.delete();
+                            throw new java.io.IOException(context.getString(R.string.bundled_commit_failed));
+                        }
+                    }
+                    if (!isLibrary) {
+                        try { Os.chmod(target.getAbsolutePath(), 0755); }
+                        catch (Exception chmodError) {
+                            if (!target.setExecutable(true, true))
+                                throw new java.io.IOException(context.getString(R.string.bundled_chmod_failed), chmodError);
+                        }
+                        installed.add(name);
+                    }
+                } catch (Exception e) {
+                    errors.add(name + "：" + e.getClass().getSimpleName() + " " + e.getMessage());
+                }
             }
         } catch (Exception e) {
             errors.add(context.getString(R.string.bundled_read_failed, e.getClass().getSimpleName() + " " + e.getMessage()));
@@ -89,80 +154,46 @@ public final class BundledToolchain {
         if (errors.isEmpty()) {
             cachedInstall = new InstallResult(installed, errors,
                     installed.isEmpty() ? context.getString(R.string.bundled_none_found) : context.getString(R.string.bundled_installed));
+            // Fresh or repaired binaries: rebuild the aircrack link prelude on
+            // the next shellEnvironment() call so it reflects what is on disk.
+            aircrackPathPrelude = null;
             return cachedInstall;
         }
         return new InstallResult(installed, errors,
                 installed.isEmpty() ? context.getString(R.string.bundled_none_found) : context.getString(R.string.bundled_installed));
     }
 
-    /**
-     * Releases one asset entry, recursing into sub-directories.
-     *
-     * <p>{@code AssetManager.list()} lists only the immediate children, so the
-     * bundled {@code lib/} directory (holding the {@code .so} files aircrack-ng
-     * dlopen()s at runtime) used to be treated as a file, its {@code .so} files
-     * were never shipped, and aircrack-ng failed with "CANNOT LINK EXECUTABLE"
-     * on the device. The directory walk below ships them instead.</p>
-     */
-    private void installEntry(String assetDir, String name, ArrayList<String> installed, ArrayList<String> errors) {
-        if (!name.matches("[A-Za-z0-9_.+-]+")) {
-            errors.add(context.getString(R.string.bundled_skip_name, name));
-            return;
-        }
-        String childAsset = assetDir + "/" + name;
-        // A directory has listable children; a file cannot be opened as a list.
-        String[] children = null;
-        try {
-            children = context.getAssets().list(childAsset);
-        } catch (Exception ignored) {
-            // Not a directory: fall through to the file copy path.
-        }
-        if (children != null) {
-            for (String child : children) {
-                installEntry(childAsset, child, installed, errors);
+    /** Recursively collects asset file paths relative to the ABI directory. */
+    private void collectAssetFiles(String base, String relative, List<String[]> out)
+            throws java.io.IOException {
+        String path = relative.isEmpty() ? base : base + "/" + relative;
+        String[] entries = context.getAssets().list(path);
+        if (entries == null || entries.length == 0) {
+            if (!relative.isEmpty()) {
+                out.add(new String[]{relative});
             }
             return;
         }
-        boolean isLibrary = name.endsWith(".so") || name.contains(".so.");
-        File target = new File(isLibrary ? lib : bin, name);
-        try (InputStream in = context.getAssets().open(childAsset)) {
-            File temp = new File(target.getParentFile(), name + ".new");
-            try (FileOutputStream out = new FileOutputStream(temp)) {
-                byte[] buffer = new byte[16384];
-                int n;
-                while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
-                out.getFD().sync();
-            }
-            if (target.exists() && digest(target).equals(digest(temp))) {
-                temp.delete();
-            } else {
-                if (target.exists() && !target.delete()) {
-                    temp.delete();
-                    throw new java.io.IOException(context.getString(R.string.bundled_replace_failed));
-                }
-                if (!temp.renameTo(target)) {
-                    temp.delete();
-                    throw new java.io.IOException(context.getString(R.string.bundled_commit_failed));
-                }
-            }
-            if (!isLibrary) {
-                try { Os.chmod(target.getAbsolutePath(), 0755); }
-                catch (Exception chmodError) {
-                    if (!target.setExecutable(true, true))
-                        throw new java.io.IOException(context.getString(R.string.bundled_chmod_failed), chmodError);
-                }
-                installed.add(name);
-            }
-        } catch (Exception e) {
-            errors.add(name + "：" + e.getClass().getSimpleName() + " " + e.getMessage());
+        for (String name : entries) {
+            collectAssetFiles(base, relative.isEmpty() ? name : relative + "/" + name, out);
         }
     }
 
     public String shellEnvironment() {
         String b = quote(bin.getAbsolutePath());
         String l = quote(lib.getAbsolutePath());
-        return aircrackPathPrelude() + "export PATH=" + b + ":$PATH; export LD_LIBRARY_PATH=" + l
-                + ":\u0024{LD_LIBRARY_PATH:-}; export OPENSSL_CONF=" + l + "/openssl.cnf; ";
+        // aircrack-ng (compiled without libnl) locates iwpriv/iwconfig through
+        // a HARDCODED search path (/sbin, /usr/sbin, /bin, /tmp, ...) that
+        // ignores $PATH - see osdep/linux.c wiToolsPath(). /tmp is on that
+        // list and is root-writable, so stage the bundled wireless tools
+        // there on every shell (the directory may be wiped on reboot).
+        String iwStaging = "mkdir -p /tmp 2>/dev/null; "
+                + "for t in iwconfig iwpriv iwlist; do "
+                + "[ -f " + b + "/$t ] && cp -f " + b + "/$t /tmp/$t 2>/dev/null && "
+                + "chmod 755 /tmp/$t 2>/dev/null; done; ";
+        return aircrackPathPrelude() + iwStaging + "export PATH=" + b + ":$PATH; "
+                + "export LD_LIBRARY_PATH=" + l + ":\u0024{LD_LIBRARY_PATH:-}; "
+                + "export OPENSSL_CONF=" + l + "/openssl.cnf; ";
     }
 
     /**
@@ -194,7 +225,14 @@ public final class BundledToolchain {
             // A scan failure must never break the tool environment.
         }
         String result = commands.toString();
-        aircrackPathPrelude = result;
+        // An empty scan usually means the toolchain was not extracted yet;
+        // caching it would keep aircrack-ng from ever getting its library
+        // links for the rest of the process. Only cache the empty result once
+        // a completed install confirms there are genuinely no aircrack
+        // binaries on this build.
+        if (!result.isEmpty() || cachedInstall != null) {
+            aircrackPathPrelude = result;
+        }
         return result;
     }
 

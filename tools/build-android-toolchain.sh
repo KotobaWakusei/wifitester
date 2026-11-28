@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+﻿#!/usr/bin/env bash
 set -euo pipefail
 
 # Build the Android ARM64 command line tools that ship inside the APK.
@@ -35,6 +35,9 @@ fi
 HOST_TAG="linux-x86_64"
 TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/$HOST_TAG"
 CC="$TOOLCHAIN/bin/aarch64-linux-android23-clang"
+# configure's AC_PROG_LD otherwise picks the HOST linker, which rejects the
+# arm64 objects at final link ("Relocations in generic ELF (EM: 183)").
+LD="$TOOLCHAIN/bin/ld"
 CXX="$TOOLCHAIN/bin/aarch64-linux-android23-clang++"
 AR="$TOOLCHAIN/bin/llvm-ar"
 RANLIB="$TOOLCHAIN/bin/llvm-ranlib"
@@ -342,10 +345,73 @@ PYEOF
 }
 
 # --------------------------------------------------------------------------
+# libnl (static): the only nl80211 access library upstream hostapd accepts,
+# and the NDK ships nothing like it.
+# --------------------------------------------------------------------------
+build_libnl() {
+  log "libnl"
+  download "$WORK/libnl.tar.gz" \
+    "https://github.com/thom311/libnl/releases/download/libnl3_11_0/libnl-3.11.0.tar.gz" \
+    "https://github.com/thom311/libnl/archive/refs/tags/libnl3_11_0.tar.gz" || return 1
+  mkdir -p "$WORK/libnl"
+  tar -xzf "$WORK/libnl.tar.gz" -C "$WORK/libnl" --strip-components=1 || return 1
+  cd "$WORK/libnl" || return 1
+  # The tag snapshot has no generated configure script.
+  [[ -f ./configure ]] || autoreconf -fi >/dev/null 2>&1 || return 1
+  # Bionic ships pthread inside libc, so the libpthread probe fails; bypass
+  # it with the exact autoconf cache variable the check uses. Modern bionic
+  # also stopped declaring in_addr_t anywhere in the include chain while
+  # arpa/inet.h still uses it, hence the alias.
+  CC="$CC" LD="$LD" AR="$AR" RANLIB="$RANLIB" \
+    CFLAGS="-O2 -fPIC -D_GNU_SOURCE -Din_addr_t=uint32_t" \
+    ac_cv_lib_pthread_pthread_mutex_lock=yes \
+    ./configure --host=aarch64-linux-android23 --prefix="$PREFIX" \
+      --disable-shared --enable-static --disable-cli --disable-debug \
+      >/dev/null || return 1
+  if ! make -j"$(nproc)" >/dev/null 2>&1; then
+    make -j1 > "$WORK/libnl-make.log" 2>&1 || true
+    head -n 60 "$WORK/libnl-make.log"
+    return 1
+  fi
+  make install >/dev/null || return 1
+}
+
+# --------------------------------------------------------------------------
+# wireless-tools (iwconfig/iwlist/iwpriv): aircrack-ng compiled without
+# libnl initializes the wireless card through these classic tools. Without
+# them airodump-ng exits with "Required wireless tools ... could not be
+# found".
+# --------------------------------------------------------------------------
+build_iwtools() {
+  log "wireless-tools 30pre9 (vendored)"
+  # Vendored in tools/vendor/: every public download mirror for
+  # wireless-tools is dead (the HPL page is gone, the Debian pool only
+  # carries 30~pre9 and distfiles 404s). A fixed tarball keeps the build
+  # reproducible; license GPL-2.0, same family as this repository.
+  local vendored="$ROOT/tools/vendor/wireless-tools_30-pre9.orig.tar.gz"
+  [[ -f "$vendored" ]] || fatal "vendored wireless-tools tarball missing: $vendored"
+  mkdir -p "$WORK/iwtools"
+  tar -xzf "$vendored" -C "$WORK/iwtools" --strip-components=1 || return 1
+  cd "$WORK/iwtools" || return 1
+  # STATIC=1 links libiw statically, so no extra shared library is needed on
+  # the device. Build the three tools the osdep layer and the workbench use.
+  make BUILD_STATIC=y CC="$CC" CFLAGS="-O2 -include strings.h" iwconfig iwlist iwpriv >/dev/null 2>&1 \
+    || make BUILD_STATIC=y CC="$CC" CFLAGS="-O2 -include strings.h" iwconfig iwlist iwpriv || return 1
+  install -m 0755 iwconfig iwlist iwpriv "$ASSETS/" || return 1
+  for tool in iwconfig iwlist iwpriv; do
+    "$STRIP" "$ASSETS/$tool"
+  done
+}
+
+# --------------------------------------------------------------------------
 # hostapd (rogue access point)
 # --------------------------------------------------------------------------
 build_hostapd() {
   log "hostapd ${HOSTAPD_VERSION}"
+  # The nl80211 driver needs the statically cross-compiled libnl. Build it
+  # BEFORE changing directory: build_libnl leaves the shell inside its own
+  # source tree, and a make from there would silently do nothing.
+  [[ -f "$PREFIX/lib/libnl-3.a" ]] || build_libnl || return 1
   download "$WORK/hostapd.tar.gz" \
     "https://w1.fi/releases/hostapd-${HOSTAPD_VERSION}.tar.gz" \
     "https://w1.fi/cgit/hostap/snapshot/hostapd-${HOSTAPD_VERSION}.tar.gz"
@@ -359,17 +425,36 @@ build_hostapd() {
     [[ -f defconfig ]] || fatal "hostapd: defconfig missing in $(pwd)"
     cp defconfig .config || return 1
   fi
-  if ! grep -q '^CONFIG_DRIVER_NL80211=y$' .config; then
-    echo 'CONFIG_DRIVER_NL80211=y' >> .config
+  # hostapd's Makefile uses "ifdef CONFIG_*", so a duplicate "=y" line still
+  # counts; strip every existing definition of the ones we append. grep
+  # returns 1 when nothing matches, so mv must not depend on its status.
+  grep -vE '^CONFIG_(LIBNL32|LIBNL|LIBNL3|LIBNL_ROUTE3|LIBNL3_ROUTE|DRIVER_NL80211|DRIVER_HOSTAP|IEEE8021X_EAPOL)=' \
+    .config > .config.new || true
+  mv .config.new .config
+  {
+    echo 'CONFIG_DRIVER_NL80211=y'
+    echo 'CONFIG_IEEE8021X_EAPOL=y'
+  } >> .config
+  # hostapd 2.11 builds out-of-tree: objects and the binary land in
+  # ../build/<proj>/, so "make" can succeed without leaving ./hostapd.
+  # V=1 keeps every command in the CI log for diagnosis.
+  # ALL=hostapd skips hostapd_cli: its Makefile appends -lrt, which does
+  # not exist in bionic (the APIs live in libc), and the app only needs the
+  # daemon. hostapd 2.11 builds out-of-tree into ../build/<proj>/, so
+  # locate the binary there (or in the source dir) before installing.
+  make -j"$(nproc)" V=1 ALL=hostapd CC="$CC" AR="$AR" RANLIB="$RANLIB" \
+    EXTRA_CFLAGS="-O2 -fPIC -I$PREFIX/openssl/include -I../src/utils -I$PREFIX/include/libnl3 -D__ANDROID_API__=23" \
+    LIBS="-L$PREFIX/lib -lnl-genl-3 -lnl-3 -L$PREFIX/openssl/lib -lssl -lcrypto -lc -ldl" \
+    EXTRA_LDFLAGS="-L$PREFIX/lib -L$PREFIX/openssl/lib" || return 1
+  BUILT="$PWD/hostapd"
+  [[ -f "$BUILT" ]] || BUILT="$PWD/../build/hostapd/hostapd"
+  if [[ ! -f "$BUILT" ]]; then
+    warn "hostapd: no binary after make; directory contents:"
+    ls -la .
+    ls -la ../build 2>/dev/null || true
+    return 1
   fi
-  # Do not pass CFLAGS/LDFLAGS on make's command line: GNU make then
-  # suppresses hostapd's own include flags (notably -I../src), causing
-  # utils/includes.h failures. hostapd supports EXTRA_CFLAGS/EXTRA_LDFLAGS.
-  make -j"$(nproc)" CC="$CC" AR="$AR" RANLIB="$RANLIB" \
-    EXTRA_CFLAGS="-I$PREFIX/openssl/include -D__ANDROID_API__=23" \
-    EXTRA_LDFLAGS="-L$PREFIX/openssl/lib" \
-    CONFIG_LIBNL=n CONFIG_IEEE8021AX=n CONFIG_DRIVER_NL80211=y || return 1
-  install -m 0755 hostapd "$ASSETS/hostapd" || return 1
+  install -m 0755 "$BUILT" "$ASSETS/hostapd" || return 1
   "$STRIP" "$ASSETS/hostapd"
 }
 
@@ -388,6 +473,23 @@ build_arpspoof() {
     fatal "arpspoof: PT_TLS is underaligned or skewed"
   fi
   install -m 0755 "$WORK/arpspoof" "$ASSETS/arpspoof" || return 1
+}
+
+# --------------------------------------------------------------------------
+# beaconflood (bundled source): beacon injector for the beacon module of the
+# attack workbench (aireplay-ng has no beacon flood mode).
+# --------------------------------------------------------------------------
+build_beaconflood() {
+  log "beaconflood (bundled source)"
+  local source="$ROOT/tools/native/beaconflood.c"
+  [[ -f "$source" ]] || fatal "missing $source"
+  "$CC" -O2 -fPIE -pie \
+    -o "$WORK/beaconflood" "$source"
+  "$STRIP" "$WORK/beaconflood"
+  if ! tls_ok "$WORK/beaconflood"; then
+    fatal "beaconflood: PT_TLS is underaligned or skewed"
+  fi
+  install -m 0755 "$WORK/beaconflood" "$ASSETS/beaconflood" || return 1
 }
 
 # --------------------------------------------------------------------------
@@ -416,11 +518,14 @@ run_step "tcpdump" build_tcpdump || true
 
 # The remaining tools depend on the crypto backend.
 if run_step "openssl" build_openssl; then
+  # wireless-tools must be in the bundled bin directory before aircrack-ng:
+  # its osdep layer execs iwconfig to initialize the interface.
+  run_step "wireless-tools" build_iwtools || true
   run_step "aircrack-ng" build_aircrack || true
-  # hostapd's nl80211 backend needs a separately cross-compiled libnl.
-  # Do not fail the entire APK build on the currently unsupported hostapd
-  # dependency; keep it absent rather than shipping a broken executable.
-  warn "skipping hostapd: Android libnl cross-build is not configured yet"
+  # hostapd's nl80211 backend needs the statically cross-compiled libnl
+  # produced by build_libnl(); a failure here skips hostapd alone instead
+  # of failing the whole APK build.
+  run_step "hostapd" build_hostapd || true
 else
   warn "skipping aircrack-ng and hostapd: no crypto backend"
 fi
@@ -428,6 +533,8 @@ fi
 # arpspoof is built from the sources in this repository and needs no
 # external dependency, so it is built even without the other tools.
 run_step "arpspoof" build_arpspoof || true
+# beaconflood likewise (beacon module of the attack workbench).
+run_step "beaconflood" build_beaconflood || true
 
 log "verifying TLS alignment of bundled executables"
 for binary in "$ASSETS"/*; do

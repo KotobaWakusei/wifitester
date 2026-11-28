@@ -62,6 +62,10 @@ public class NetworkDetailActivityTest {
             info = ctor.newInstance();
         }
         Shadows.shadowOf(info).setNetworkId(42);
+        // The merged findNetworkId also verifies the BSSID of the current
+        // connection before handing out the network id; without this the
+        // activity falls into the "unavailable" dialog instead.
+        Shadows.shadowOf(info).setBSSID(BSSID);
         Shadows.shadowOf(manager).setConnectionInfo(info);
 
         try (ActivityController<NetworkDetailActivity> controller =

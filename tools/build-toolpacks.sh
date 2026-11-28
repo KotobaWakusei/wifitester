@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+﻿#!/usr/bin/env bash
 set -euo pipefail
 
 # Builds the optional tool packages that the app downloads on demand.
@@ -46,6 +46,9 @@ ANDROID_LIB_DIR="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarc
 HOST_TAG="linux-x86_64"
 TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/$HOST_TAG"
 CC="$TOOLCHAIN/bin/${TARGET}${API}-clang"
+# configure's AC_PROG_LD otherwise picks the HOST linker, which then rejects
+# the arm64 objects at final link ("Relocations in generic ELF (EM: 183)").
+LD="$TOOLCHAIN/bin/ld"
 AR="$TOOLCHAIN/bin/llvm-ar"
 RANLIB="$TOOLCHAIN/bin/llvm-ranlib"
 STRIP="$TOOLCHAIN/bin/llvm-strip"
@@ -214,20 +217,67 @@ build_aircrack() {
     fi
     ./autogen.sh >/dev/null 2>&1 || { warn "aircrack-ng: autogen.sh failed"; return 1; }
   fi
-  CC="$CC" AR="$AR" RANLIB="$RANLIB" \
+  # The final link runs through CXXLD ($(CXX)); leaving CXX unset made
+  # configure fall back to the host g++, whose linker then rejected the
+  # arm64 objects ("Relocations in generic ELF (EM: 183)").
+  CC="$CC" CXX="$TOOLCHAIN/bin/${TARGET}${API}-clang++" LD="$LD" AR="$AR" RANLIB="$RANLIB" \
     CFLAGS="-O2 -fPIC -I$PREFIX/openssl/include -I$PREFIX/include -D_GNU_SOURCE -DCODESET=0 -Dnl_langinfo(x)=\"UTF-8\" -DDISABLE_TUI=1" \
     LDFLAGS="-L$PREFIX/openssl/lib -L$PREFIX/lib -static" \
     LIBS="-ldl" \
     PKG_CONFIG_PATH="$PREFIX/openssl/lib/pkgconfig" \
-    ./configure --host="$TARGET" --prefix="$PREFIX" \
+    ./configure --host="$TARGET" --prefix="$PREFIX" --sbindir="$PREFIX/bin" \
       --without-libnl --without-udev --disable-etc --disable-gcrypt --disable-tui \
       --enable-static --disable-shared >/dev/null || return 1
+  # configure embeds CFLAGS verbatim into the Makefile, and the recipe shell
+  # then dies on the bare parentheses of -Dnl_langinfo(x)="UTF-8"
+  # ("/bin/bash: -c: line 1: syntax error near unexpected token `('").
+  # Escape the parentheses and quotes in the generated Makefiles only: make
+  # hands the recipe to bash, which strips the backslashes and passes the
+  # intended macro to clang; the configure-time probes above are untouched.
+  find . -name Makefile -exec sed -i \
+    's/-Dnl_langinfo(x)="UTF-8"/-Dnl_langinfo\\(x\\)=\\"UTF-8\\"/g' {} + || return 1
   make -j"$(nproc)" >/dev/null 2>&1 || make -j"$(nproc)" || return 1
   make install >/dev/null 2>&1 || return 1
 }
 
+# libnl-3 is the only nl80211 access library upstream hostapd accepts, and
+# the NDK ships nothing like it. Build a static copy into $PREFIX before
+# hostapd, mirroring how libpcap and OpenSSL are produced on demand.
+build_libnl() {
+  log "libnl"
+  download "$WORK/libnl.tar.gz" \
+    "https://github.com/thom311/libnl/releases/download/libnl3_11_0/libnl-3.11.0.tar.gz" \
+    "https://github.com/thom311/libnl/archive/refs/tags/libnl3_11_0.tar.gz" || return 1
+  mkdir -p "$WORK/libnl"
+  tar -xf "$WORK/libnl.tar.gz" -C "$WORK/libnl" --strip-components=1 || return 1
+  cd "$WORK/libnl" || return 1
+  # The tag snapshot has no generated configure script.
+  [[ -f ./configure ]] || autoreconf -fi >/dev/null 2>&1 || return 1
+  # libnl's configure probe fails against the NDK ("libpthread is required"):
+  # bionic ships pthread inside libc, so AC_CHECK_LIB([pthread]) can't find a
+  # separate libpthread. Bypass with the exact autoconf cache variable the
+  # check uses (AC_CHECK_LIB([pthread], [pthread_mutex_lock])).
+  # Modern bionic does not declare in_addr_t anywhere in the include chain
+  # (arpa/inet.h uses it without a provider), so alias it explicitly.
+  CC="$CC" LD="$LD" AR="$AR" RANLIB="$RANLIB" \
+    CFLAGS="-O2 -fPIC -D_GNU_SOURCE -Din_addr_t=uint32_t" \
+    ac_cv_lib_pthread_pthread_mutex_lock=yes \
+    ./configure --host="$TARGET" --prefix="$PREFIX" \
+      --disable-shared --enable-static --disable-cli --disable-debug \
+      >/dev/null || return 1
+  # Keep the compile command and first errors visible on failure.
+  if ! make -j"$(nproc)" >/dev/null 2>&1; then
+    make -j1 > "$WORK/libnl-make.log" 2>&1 || true
+    head -n 60 "$WORK/libnl-make.log"
+    return 1
+  fi
+  make install >/dev/null || return 1
+}
+
 build_hostapd() {
   log "hostapd ${HOSTAPD_VERSION}"
+  # The nl80211 driver needs libnl headers and libraries.
+  [[ -f "$PREFIX/lib/libnl-3.a" ]] || build_libnl || return 1
   download "$WORK/hostapd.tar.gz" \
     "https://w1.fi/releases/hostapd-${HOSTAPD_VERSION}.tar.gz" || return 1
   tar -xzf "$WORK/hostapd.tar.gz" -C "$WORK" || return 1
@@ -238,7 +288,7 @@ build_hostapd() {
   # The Makefile uses "ifdef CONFIG_*", so a duplicate "=y" line still counts.
   # Remove every existing definition first, then write the final choices.
   grep -vE '^CONFIG_(LIBNL32|LIBNL|LIBNL3|LIBNL_ROUTE3|LIBNL3_ROUTE|DRIVER_NL80211|DRIVER_HOSTAP|IEEE8021X_EAPOL)=' \
-    defconfig > .config
+    defconfig > .config || true
   {
     echo 'CONFIG_DRIVER_NL80211=y'
     echo 'CONFIG_IEEE8021X_EAPOL=y'
@@ -253,31 +303,53 @@ build_hostapd() {
   # Do not pass CFLAGS on the command line: it replaces the include paths that
   # the hostapd Makefile adds (src/, src/utils ...) and every file fails with
   # "utils/includes.h file not found". EXTRA_CFLAGS/LDFLAGS are meant to append.
-  # Use static libnl built earlier, not system library
-  make -j"$(nproc)" CC="$CC" AR="$AR" RANLIB="$RANLIB" \
-    EXTRA_CFLAGS="-O2 -fPIC -I$PREFIX/openssl/include -I../src/utils -I$PREFIX/include/libnl3" \
-    LIBS="-L$PREFIX/lib -lnl-genl-3 -lnl-3 -lc -ldl" \
-    LDFLAGS="-L$PREFIX/openssl/lib -L$PREFIX/lib -static" >/dev/null 2>&1 || return 1
-  install -m 0755 hostapd "$PREFIX/bin/hostapd"
+  # Link against the static libnl built above.
+  local -a MAKE_ARGS=(CC="$CC" AR="$AR" RANLIB="$RANLIB"
+    ALL=hostapd
+    EXTRA_CFLAGS="-O2 -fPIC -I$PREFIX/openssl/include -I../src/utils -I$PREFIX/include/libnl3"
+    LIBS="-L$PREFIX/lib -lnl-genl-3 -lnl-3 -L$PREFIX/openssl/lib -lssl -lcrypto -lc -ldl"
+    LDFLAGS="-L$PREFIX/openssl/lib -L$PREFIX/lib -static")
+  # The first attempt is silenced to keep the log short; a failure reruns
+  # loudly so the CI log shows the real compiler error instead of a bare
+  # "hostapd failed" with no cause.
+  make -j"$(nproc)" "${MAKE_ARGS[@]}" >/dev/null 2>&1 \
+    || make -j1 "${MAKE_ARGS[@]}" || return 1
+  # hostapd 2.11 builds out-of-tree into ../build/<proj>/; accept either
+  # location before packing.
+  BUILT="$PWD/hostapd"
+  [[ -f "$BUILT" ]] || BUILT="$PWD/../build/hostapd/hostapd"
+  [[ -f "$BUILT" ]] || { warn "hostapd: no binary after make"; return 1; }
+  install -m 0755 "$BUILT" "$PREFIX/bin/hostapd"
 }
 
 build_reaver() {
   log "reaver ${REAVER_VERSION}"
   # The GitHub tag snapshots ship no generated configure script, so the
-  # pregenerated tarballs from the project site are preferred.
+  # pregenerated tarballs from the project site are preferred. Upstream
+  # publishes the release asset as .tar.xz (the old .tar.gz URL 404s).
+  # The release .tar.xz ships only src/docs/tools without any autotools
+  # files, so the git tag snapshot (configure.ac + bootstrap) is the real
+  # build source; the release asset stays as a download fallback.
   download "$WORK/reaver.tar.gz" \
-    "https://github.com/t6x/reaver-wps-fork-t6x/releases/download/v${REAVER_VERSION}/reaver-${REAVER_VERSION}.tar.gz" \
-    "https://github.com/t6x/reaver-wps-fork-t6x/archive/refs/tags/v${REAVER_VERSION}.tar.gz" || return 1
+    "https://github.com/t6x/reaver-wps-fork-t6x/archive/refs/tags/v${REAVER_VERSION}.tar.gz" \
+    "https://github.com/t6x/reaver-wps-fork-t6x/releases/download/v${REAVER_VERSION}/reaver-${REAVER_VERSION}.tar.xz" || return 1
   rm -rf "$WORK/reav"
   mkdir -p "$WORK/reav"
-  tar -xzf "$WORK/reaver.tar.gz" -C "$WORK/reav" --strip-components=1 || return 1
+  # GNU tar auto-detects gzip and xz, so one call handles both fallbacks.
+  tar -xf "$WORK/reaver.tar.gz" -C "$WORK/reav" --strip-components=1 || return 1
   cd "$WORK/reav" || return 1
   if [[ ! -x ./configure ]]; then
+    warn "reaver: no configure in the tarball; running autoreconf"
     if ! command -v autoreconf >/dev/null 2>&1; then
       warn "reaver: no configure script and autotools are missing"
       return 1
     fi
-    ./bootstrap >/dev/null 2>&1 || autoreconf -fi >/dev/null 2>&1 || return 1
+    if ! autoreconf -fi >/dev/null 2>&1; then
+      # Fail loudly with the tarball layout and the real autoreconf error.
+      warn "reaver: autoreconf failed; directory contents:"
+      ls -la . | head -n 20
+      autoreconf -fi || return 1
+    fi
   fi
   # reaver needs OpenSSL and libpcap. Ensure they are built first.
   [[ -f "$PREFIX/lib/libpcap.a" ]] || build_libpcap || return 1
@@ -314,7 +386,42 @@ packed=0
 try_pack() {
   if pack "$@"; then packed=$((packed + 1)); fi
 }
-try_pack aircrack aircrack-ng airodump-ng aireplay-ng airmon-ng
+# wireless-tools: aircrack-ng built without libnl initializes the card
+# through iwconfig, so the package must ship the classic tools too.
+build_iwtools() {
+  log "wireless-tools 30pre9 (vendored)"
+  # Vendored in tools/vendor/: every public download mirror for
+  # wireless-tools is dead (the HPL page is gone, the Debian pool only
+  # carries 30~pre9 and distfiles 404s). A fixed tarball keeps the build
+  # reproducible; license GPL-2.0, same family as this repository.
+  local vendored="$ROOT/tools/vendor/wireless-tools_30-pre9.orig.tar.gz"
+  [[ -f "$vendored" ]] || { warn "vendored wireless-tools tarball missing: $vendored"; return 1; }
+  mkdir -p "$WORK/iwtools"
+  tar -xzf "$vendored" -C "$WORK/iwtools" --strip-components=1 || return 1
+  cd "$WORK/iwtools" || return 1
+  make BUILD_STATIC=y CC="$CC" CFLAGS="-O2 -include strings.h" iwconfig iwlist iwpriv >/dev/null 2>&1 \
+    || make BUILD_STATIC=y CC="$CC" CFLAGS="-O2 -include strings.h" iwconfig iwlist iwpriv || return 1
+  install -m 0755 iwconfig iwlist iwpriv "$PREFIX/bin/" || return 1
+}
+
+# wireless-tools: aircrack-ng built without libnl initializes the card
+# through iwconfig, so the package must ship the classic tools too.
+build_iwtools() {
+  log "wireless-tools 29"
+  download "$WORK/iwtools.tar.gz" \
+    "http://deb.debian.org/debian/pool/main/w/wireless-tools/wireless-tools_29.orig.tar.gz" \
+    "http://archive.ubuntu.com/ubuntu/pool/main/w/wireless-tools/wireless-tools_29.orig.tar.gz" \
+    "https://distfiles.macports.org/wireless-tools/wireless_tools.29.tar.gz" || return 1
+  mkdir -p "$WORK/iwtools"
+  tar -xzf "$WORK/iwtools.tar.gz" -C "$WORK/iwtools" --strip-components=1 || return 1
+  cd "$WORK/iwtools" || return 1
+  make BUILD_STATIC=y CC="$CC" CFLAGS="-O2 -include strings.h" iwconfig iwlist iwpriv >/dev/null 2>&1 \
+    || make BUILD_STATIC=y CC="$CC" CFLAGS="-O2 -include strings.h" iwconfig iwlist iwpriv || return 1
+  install -m 0755 iwconfig iwlist iwpriv "$PREFIX/bin/" || return 1
+}
+
+step wireless-tools build_iwtools
+try_pack aircrack aircrack-ng airodump-ng aireplay-ng airmon-ng iwconfig iwlist iwpriv
 try_pack hostapd hostapd
 try_pack reaver reaver wash
 

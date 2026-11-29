@@ -46,6 +46,12 @@ jobs:
     - name: Build bundled Android ARM64 tools
       run: WIFITESTER_STRICT_TOOLCHAIN=1 bash tools/build-android-toolchain.sh
 
+    - name: Cache the Android runtime of the interface tests
+      uses: actions/cache@v4
+      with:
+        path: ~/.m2/repository/org/robolectric
+        key: robolectric-runtime-${{ runner.os }}-${{ hashFiles('app/build.gradle') }}
+
     - name: Run unit tests
       run: gradle :app:testDebugUnitTest
 
@@ -122,6 +128,12 @@ jobs:
       uses: gradle/actions/setup-gradle@v3
       with:
         gradle-version: '8.14.5'
+
+    - name: Cache the Android runtime of the interface tests
+      uses: actions/cache@v4
+      with:
+        path: ~/.m2/repository/org/robolectric
+        key: robolectric-runtime-${{ runner.os }}-${{ hashFiles('app/build.gradle') }}
 
     - name: Run unit tests
       run: gradle :app:testDebugUnitTest

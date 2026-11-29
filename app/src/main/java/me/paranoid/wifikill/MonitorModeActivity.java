@@ -539,6 +539,12 @@ public final class MonitorModeActivity extends BaseActivity {
         restoreCreated=createdMonitor;
         SettingsStore.setCaptureSession(this,restoreInterface,restoreMonitor,restoreState,
                 restoreCreated,latestCaptureFile==null?"":latestCaptureFile.getAbsolutePath());
+        // AttackActivity's monitor probe falls back to this name when "iw dev"
+        // shows no type-monitor block (QCACLD con_mode 4 hides the type line).
+        // Keeping it current makes the workbench agree with what is actually up.
+        if(!restoreMonitor.isEmpty()){
+            SettingsStore.setDefaultInterface(this,restoreMonitor);
+        }
     }
 
     /**

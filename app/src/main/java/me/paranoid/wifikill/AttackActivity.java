@@ -12,6 +12,7 @@ import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -60,6 +61,7 @@ public final class AttackActivity extends BaseActivity {
     /** Request codes for the wordlist manager and the capture manager. */
     private static final int REQ_WORDLIST_MANAGER = 8201;
     private static final int REQ_CAPTURE_MANAGER = 8202;
+    private static final int REQ_MONITOR_MODE = 8203;
     /** Capture explicitly chosen in the capture manager for the crack module. */
     private String selectedCapturePath;
 
@@ -68,6 +70,7 @@ public final class AttackActivity extends BaseActivity {
     private TextView logView;
     private TextView logCounter;
     private TextView attackStatusIndicator;
+    private ProgressBar envProgress;
     private MaterialButton refreshEnvironment;
     private MaterialButton wordlistPickButton;
     private ScrollView pageScroll;
@@ -246,7 +249,20 @@ public final class AttackActivity extends BaseActivity {
 
     private LinearLayout buildStatusCard() {
         LinearLayout card = card();
-        card.addView(text(getString(R.string.attack_environment), 16, INK, true));
+        LinearLayout headRow = new LinearLayout(this);
+        headRow.setOrientation(LinearLayout.HORIZONTAL);
+        headRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        headRow.addView(text(getString(R.string.attack_environment), 16, INK, true));
+        LinearLayout.LayoutParams stretch = new LinearLayout.LayoutParams(0, 0, 1f);
+        envProgress = new ProgressBar(this);
+        envProgress.setVisibility(View.GONE);
+        LinearLayout.LayoutParams spin = new LinearLayout.LayoutParams(
+                (int) (16 * getResources().getDisplayMetrics().density),
+                (int) (16 * getResources().getDisplayMetrics().density));
+        spin.leftMargin = (int) (8 * getResources().getDisplayMetrics().density);
+        headRow.addView(envProgress, spin);
+        headRow.addView(new View(this), stretch);
+        card.addView(headRow);
         statusState = text(getString(R.string.attack_root_checking), 13, MUTED, false);
         card.addView(statusState, top(8));
         toolState = text(getString(R.string.attack_tool_checking), 12, MUTED, false);
@@ -400,6 +416,7 @@ public final class AttackActivity extends BaseActivity {
         if (detecting) return;
         detecting = true;
         if (refreshEnvironment != null) refreshEnvironment.setEnabled(false);
+        if (envProgress != null) envProgress.setVisibility(View.VISIBLE);
         statusState.setText(getString(R.string.attack_detect_root));
         toolState.setText(getString(R.string.attack_detect_tools));
         startButton.setEnabled(false);
@@ -465,6 +482,7 @@ public final class AttackActivity extends BaseActivity {
             runOnUiThread(() -> {
                 detecting = false;
                 if (refreshEnvironment != null) refreshEnvironment.setEnabled(true);
+                if (envProgress != null) envProgress.setVisibility(View.GONE);
                 rootGranted = hasRoot;
                 monitorPresent = monitor;
                 monitorInterface = currentMonitorInterface.isEmpty() ? MONITOR_INTERFACE : currentMonitorInterface;
@@ -634,7 +652,7 @@ public final class AttackActivity extends BaseActivity {
                     .setTitle(getString(R.string.attack_needs_monitor_title))
                     .setMessage(getString(R.string.attack_needs_monitor, MONITOR_INTERFACE))
                     .setPositiveButton(getString(R.string.action_open_monitor), (dialog, which) ->
-                            startActivity(new Intent(this, MonitorModeActivity.class)))
+                            startActivityForResult(new Intent(this, MonitorModeActivity.class), REQ_MONITOR_MODE))
                     .setNegativeButton(getString(R.string.action_cancel), null)
                     .show();
             return;
@@ -1411,6 +1429,11 @@ public final class AttackActivity extends BaseActivity {
             if (selectedCapturePath != null) {
                 append(getString(R.string.attack_capture_selected, selectedCapturePath));
             }
+        } else if (requestCode == REQ_MONITOR_MODE) {
+            // Returning from the monitor workbench: re-probe so a monitor
+            // interface the user just created is picked up before they tap
+            // start again — the dialog above is only shown after this check.
+            detectEnvironment();
         }
     }
 

@@ -46,8 +46,8 @@ android {
         buildConfigField 'String', 'TOOL_PACKAGE_TAG', '"v2.7.0"'
         minSdk 21
         targetSdk 34
-        versionCode 2027
-        versionName '2.7.0'
+        versionCode 2028
+        versionName '2.7.1'
     }
 
     signingConfigs {

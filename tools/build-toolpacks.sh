@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env bash
+#!/usr/bin/env bash
 set -euo pipefail
 
 # Builds the optional tool packages that the app downloads on demand.
@@ -238,6 +238,10 @@ build_aircrack() {
     's/-Dnl_langinfo(x)="UTF-8"/-Dnl_langinfo\\(x\\)=\\"UTF-8\\"/g' {} + || return 1
   make -j"$(nproc)" >/dev/null 2>&1 || make -j"$(nproc)" || return 1
   make install >/dev/null 2>&1 || return 1
+  # Fix RPATH so bundled .so files resolve relative to the binary directory
+  # on Android (no system loader search path for app-private libs).
+  patchelf --set-rpath '\$ORIGIN/../lib' "$PREFIX/lib"/*.so 2>/dev/null || true
+  patchelf --set-rpath '\$ORIGIN/../lib' "$PREFIX/bin"/aircrack-ng "$PREFIX/bin"/airodump-ng "$PREFIX/bin"/aireplay-ng "$PREFIX/bin"/airmon-ng 2>/dev/null || true
 }
 
 # libnl-3 is the only nl80211 access library upstream hostapd accepts, and

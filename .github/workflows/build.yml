@@ -3,6 +3,7 @@ name: Build WiFiTester
 on:
   push:
     branches: [ main, develop ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
 
@@ -41,7 +42,7 @@ jobs:
         "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android23-clang" --version
 
     - name: Install native build dependencies
-      run: sudo apt-get update && sudo apt-get install -y flex bison
+      run: sudo apt-get update && sudo apt-get install -y flex bison patchelf
 
     - name: Build bundled Android ARM64 tools
       run: WIFITESTER_STRICT_TOOLCHAIN=1 bash tools/build-android-toolchain.sh

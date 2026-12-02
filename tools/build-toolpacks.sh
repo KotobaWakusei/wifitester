@@ -240,8 +240,11 @@ build_aircrack() {
   make install >/dev/null 2>&1 || return 1
   # Fix RPATH so bundled .so files resolve relative to the binary directory
   # on Android (no system loader search path for app-private libs).
-  patchelf --set-rpath '\$ORIGIN/../lib' "$PREFIX/lib"/*.so 2>/dev/null || true
-  patchelf --set-rpath '\$ORIGIN/../lib' "$PREFIX/bin"/aircrack-ng "$PREFIX/bin"/airodump-ng "$PREFIX/bin"/aireplay-ng "$PREFIX/bin"/airmon-ng 2>/dev/null || true
+  # Bionic expands \$ORIGIN in RPATH to the binary's own directory; ../lib is
+  # the bundled library dir. Use --force-rpath so patchelf writes DT_RPATH and
+  # drops any DT_RUNPATH ambiguity on older loaders.
+  patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$PREFIX/lib"/*.so 2>/dev/null || true
+  patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$PREFIX/bin"/aircrack-ng "$PREFIX/bin"/airodump-ng "$PREFIX/bin"/aireplay-ng "$PREFIX/bin"/airmon-ng 2>/dev/null || true
 }
 
 # libnl-3 is the only nl80211 access library upstream hostapd accepts, and

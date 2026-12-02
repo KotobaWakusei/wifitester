@@ -238,6 +238,11 @@ build_aircrack() {
     's/-Dnl_langinfo(x)="UTF-8"/-Dnl_langinfo\\(x\\)=\\"UTF-8\\"/g' {} + || return 1
   make -j"$(nproc)" >/dev/null 2>&1 || make -j"$(nproc)" || return 1
   make install >/dev/null 2>&1 || return 1
+  # aircrack-ng installs its sbin_PROGRAMS (airodump-ng, aireplay-ng,
+  # airmon-ng, airbase-ng, ...) into $PREFIX/sbin even though configure was
+  # passed --sbindir="$PREFIX/bin": its Makefile hardcodes sbindir. pack()
+  # only reads $PREFIX/bin, so promote the sbin helpers into bin.
+  [[ -d "$PREFIX/sbin" ]] && cp -f "$PREFIX"/sbin/* "$PREFIX"/bin/ 2>/dev/null || true
   # Fix RPATH so bundled .so files resolve relative to the binary directory
   # on Android (no system loader search path for app-private libs).
   # Bionic expands \$ORIGIN in RPATH to the binary's own directory; ../lib is
@@ -331,12 +336,11 @@ build_hostapd() {
 
 build_reaver() {
   log "reaver ${REAVER_VERSION}"
-  # The GitHub tag snapshots ship no generated configure script, so the
-  # pregenerated tarballs from the project site are preferred. Upstream
-  # publishes the release asset as .tar.xz (the old .tar.gz URL 404s).
-  # The release .tar.xz ships only src/docs/tools without any autotools
-  # files, so the git tag snapshot (configure.ac + bootstrap) is the real
-  # build source; the release asset stays as a download fallback.
+  # The fork keeps its whole build under src/: configure, Makefile and
+  # config.mak.in all live there, while the repository root only holds
+  # docs/ and README. Running autoreconf at the root fails ("configure.ac is
+  # required"); instead cd into src/ and use the configure the tag snapshot
+  # already ships. The release .tar.xz is kept only as a download fallback.
   download "$WORK/reaver.tar.gz" \
     "https://github.com/t6x/reaver-wps-fork-t6x/archive/refs/tags/v${REAVER_VERSION}.tar.gz" \
     "https://github.com/t6x/reaver-wps-fork-t6x/releases/download/v${REAVER_VERSION}/reaver-${REAVER_VERSION}.tar.xz" || return 1
@@ -345,19 +349,9 @@ build_reaver() {
   # GNU tar auto-detects gzip and xz, so one call handles both fallbacks.
   tar -xf "$WORK/reaver.tar.gz" -C "$WORK/reav" --strip-components=1 || return 1
   cd "$WORK/reav" || return 1
-  if [[ ! -x ./configure ]]; then
-    warn "reaver: no configure in the tarball; running autoreconf"
-    if ! command -v autoreconf >/dev/null 2>&1; then
-      warn "reaver: no configure script and autotools are missing"
-      return 1
-    fi
-    if ! autoreconf -fi >/dev/null 2>&1; then
-      # Fail loudly with the tarball layout and the real autoreconf error.
-      warn "reaver: autoreconf failed; directory contents:"
-      ls -la . | head -n 20
-      autoreconf -fi || return 1
-    fi
-  fi
+  # Enter the nested build dir; a flat layout is also accepted.
+  [[ -d src && -x src/configure ]] && cd src
+  [[ -x ./configure ]] || { warn "reaver: no configure script in the build dir"; return 1; }
   # reaver needs OpenSSL and libpcap. Ensure they are built first.
   [[ -f "$PREFIX/lib/libpcap.a" ]] || build_libpcap || return 1
   [[ -d "$PREFIX/openssl" ]] || build_openssl || return 1
@@ -405,22 +399,6 @@ build_iwtools() {
   [[ -f "$vendored" ]] || { warn "vendored wireless-tools tarball missing: $vendored"; return 1; }
   mkdir -p "$WORK/iwtools"
   tar -xzf "$vendored" -C "$WORK/iwtools" --strip-components=1 || return 1
-  cd "$WORK/iwtools" || return 1
-  make BUILD_STATIC=y CC="$CC" CFLAGS="-O2 -include strings.h" iwconfig iwlist iwpriv >/dev/null 2>&1 \
-    || make BUILD_STATIC=y CC="$CC" CFLAGS="-O2 -include strings.h" iwconfig iwlist iwpriv || return 1
-  install -m 0755 iwconfig iwlist iwpriv "$PREFIX/bin/" || return 1
-}
-
-# wireless-tools: aircrack-ng built without libnl initializes the card
-# through iwconfig, so the package must ship the classic tools too.
-build_iwtools() {
-  log "wireless-tools 29"
-  download "$WORK/iwtools.tar.gz" \
-    "http://deb.debian.org/debian/pool/main/w/wireless-tools/wireless-tools_29.orig.tar.gz" \
-    "http://archive.ubuntu.com/ubuntu/pool/main/w/wireless-tools/wireless-tools_29.orig.tar.gz" \
-    "https://distfiles.macports.org/wireless-tools/wireless_tools.29.tar.gz" || return 1
-  mkdir -p "$WORK/iwtools"
-  tar -xzf "$WORK/iwtools.tar.gz" -C "$WORK/iwtools" --strip-components=1 || return 1
   cd "$WORK/iwtools" || return 1
   make BUILD_STATIC=y CC="$CC" CFLAGS="-O2 -include strings.h" iwconfig iwlist iwpriv >/dev/null 2>&1 \
     || make BUILD_STATIC=y CC="$CC" CFLAGS="-O2 -include strings.h" iwconfig iwlist iwpriv || return 1

@@ -356,7 +356,7 @@ build_reaver() {
   [[ -f "$PREFIX/lib/libpcap.a" ]] || build_libpcap || return 1
   [[ -d "$PREFIX/openssl" ]] || build_openssl || return 1
   CC="$CC" AR="$AR" RANLIB="$RANLIB" \
-    CFLAGS="-O2 -fPIC -I$PREFIX/include -I$PREFIX/openssl/include" \
+    CFLAGS="-O2 -fPIC -I$PREFIX/include -I$PREFIX/openssl/include -include $ROOT/tools/patches/bionic-shim.h" \
     LDFLAGS="-L$PREFIX/lib -L$PREFIX/openssl/lib -static" \
     LIBS="-lpcap -lssl -lcrypto -ldl" \
     ./configure --host="$TARGET" --prefix="$PREFIX" >/dev/null || return 1

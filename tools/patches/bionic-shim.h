@@ -13,12 +13,19 @@
  * with the libc prototype and makes configure's conftest fail with
  * "C compiler cannot create executables".  reaver's src/utils/os_unix.c
  * calls the real daemon(3) on the non-__APPLE__ path, which works on Bionic.
+ *
+ * bzero(3) is likewise NOT shimmed: Bionic defines it as an inline macro in
+ * <strings.h> (included below).  reaver's lwe/iwlib.c called bzero() without
+ * that header, which is what made the previous build fail with
+ * "call to undeclared library function 'bzero'".  Including <strings.h>
+ * makes the macro visible to every reaver translation unit.
  */
 #ifndef WIFITESTER_BIONIC_SHIM_H
 #define WIFITESTER_BIONIC_SHIM_H
 
 #include <sys/types.h>
 #include <sys/time.h>
+#include <strings.h>   /* Bionic defines bzero() as an inline macro here */
 
 /*
  * ualarm(usec, interval): reaver's monitor() installs a SIGALRM handler and
